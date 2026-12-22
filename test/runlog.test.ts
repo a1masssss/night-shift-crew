@@ -103,10 +103,15 @@ test("runIdFor derives a file-safe id from the start time", () => {
   assert.equal(runIdFor(new Date("2026-12-22T20:00:05.123Z")), "night-20261222T200005Z");
 });
 
-test("lists every event of the specification, and the supervisor's own two", () => {
-  assert.equal(new Set(RUN_EVENTS).size, 17);
+test("lists every event of the specification, the supervisor's own two and the Reporter's", () => {
+  assert.equal(new Set(RUN_EVENTS).size, 19);
   assert.ok(RUN_EVENTS.includes("human.input.requested"));
-  assert.deepEqual(RUN_EVENTS.slice(15), ["backlog.scanned", "log.publish.failed"]);
+  assert.deepEqual(RUN_EVENTS.slice(15), [
+    "backlog.scanned",
+    "log.publish.failed",
+    "quality.measured",
+    "report.written",
+  ]);
 });
 
 test("heartbeat appends a numbered event at every interval", (t) => {

@@ -1,0 +1,296 @@
+import type { JsonObject } from "@future-agi/omega-core";
+import type { BacklogItem } from "./item.ts";
+import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
+import type { RunEvent, RunLogEntry } from "./runlog.ts";
+import type { RunState } from "./runstate.ts";
+
+/** The run log event that carries a reading of the project's quality. */
+export const QUALITY_EVENT: RunEvent = "quality.measured";
+
+/** When a reading was taken: as the shift started, or for a report. */
+export type QualityMoment = "start" | "end";
+
+/** The quality of the target project at one moment, as far as SonarQube told. */
+export interface Quality {
+  /** Open SonarQube issues. */
+  readonly issues?: number;
+  /** Test coverage, in percent. */
+  readonly coverage?: number;
+}
+
+/** How many items waiting in the backlog a report names. */
+export const PENDING_LISTED = 10;
+
+const QUOTE_CHARS = 1200;
+const HOUR_MS = 3_600_000;
+
+/** What a report is made from: the state on disk and what the services say now. */
+export interface ReportInput {
+  readonly run: RunState;
+  /** The lines of the run's log. */
+  readonly entries: readonly RunLogEntry[];
+  readonly ledger: readonly LedgerEntry[];
+  /** The backlog items that are not in the ledger, the most urgent first. */
+  readonly pending: readonly BacklogItem[];
+  /** The quality now. Without it the last reading in the run log stands for the end of the shift. */
+  readonly quality?: Quality;
+  readonly now: Date;
+}
+
+/** Everything a report states as a fact. No model writes or changes any of it. */
+export interface ReportFacts {
+  /** The morning the report is for: the local date of the run's end time, `YYYY-MM-DD`. */
+  readonly date: string;
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly reportedAt: string;
+  /** Hours a process of the run was alive, from its log. */
+  readonly hoursWorked: number;
+  /** `run.resumed` events: the restarts the run survived. */
+  readonly restarts: number;
+  /** `human.input.requested` events; an unattended run has none. */
+  readonly humanInputs: number;
+  readonly merged: readonly LedgerEntry[];
+  readonly failed: readonly LedgerEntry[];
+  readonly needsHuman: readonly LedgerEntry[];
+  readonly quality: { readonly start?: Quality; readonly end?: Quality };
+  /** The first items waiting in the backlog, and how many wait in all. */
+  readonly pending: readonly BacklogItem[];
+  readonly pendingTotal: number;
+}
+
+/** The parts of a report the Reporter agent writes. An empty part falls back to plain facts. */
+export interface Narrative {
+  /** A short account of the night. */
+  readonly summary: string;
+  /** What the crew would do next. */
+  readonly next: string;
+}
+
+/** The morning a run's report is for: the local date of its end time, as `YYYY-MM-DD`. */
+export function reportDate(run: RunState): string {
+  const end = new Date(run.endAt);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${end.getFullYear()}-${two(end.getMonth() + 1)}-${two(end.getDate())}`;
+}
+
+/**
+ * How long a process of the run was alive. Each `run.started` and `run.resumed` opens a span that
+ * lasts to the last line before the next one, so the time between a kill and the restart is not
+ * counted. The heartbeats keep the end of a span right to the minute.
+ */
+export function workedMs(entries: readonly RunLogEntry[]): number {
+  let total = 0;
+  let start: number | undefined;
+  let last = 0;
+  for (const entry of entries) {
+    const at = Date.parse(entry.ts);
+    if (entry.event === "run.started" || entry.event === "run.resumed") {
+      if (start !== undefined) total += last - start;
+      start = at;
+    }
+    last = at;
+  }
+  return start === undefined ? total : total + (last - start);
+}
+
+function numberOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** A reading as the detail of its run log event. */
+export function qualityDetail(quality: Quality, at: QualityMoment): JsonObject {
+  return {
+    at,
+    ...(quality.issues === undefined ? {} : { issues: quality.issues }),
+    ...(quality.coverage === undefined ? {} : { coverage: quality.coverage }),
+  };
+}
+
+/** The reading a run log entry carries. */
+export function qualityOf(entry: RunLogEntry): Quality {
+  const issues = numberOf(entry.detail?.issues);
+  const coverage = numberOf(entry.detail?.coverage);
+  return {
+    ...(issues === undefined ? {} : { issues }),
+    ...(coverage === undefined ? {} : { coverage }),
+  };
+}
+
+/** True for the run log entry of a reading taken at that moment. */
+export function isReading(entry: RunLogEntry, at: QualityMoment): boolean {
+  return entry.event === QUALITY_EVENT && entry.detail?.at === at;
+}
+
+/** The first reading of the start of the shift, and the reading now or else the last one logged. */
+function qualityTrend(input: ReportInput): ReportFacts["quality"] {
+  const first = input.entries.find((entry) => isReading(entry, "start"));
+  const last = input.entries.findLast((entry) => isReading(entry, "end"));
+  const start = first ? qualityOf(first) : undefined;
+  const end = input.quality ?? (last ? qualityOf(last) : undefined);
+  return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
+}
+
+/** Gathers the facts of a report. The items are the ones that finished since the run started. */
+export function collectFacts(input: ReportInput): ReportFacts {
+  const { run, entries } = input;
+  // ISO 8601 UTC timestamps sort as text.
+  const finished = input.ledger.filter((entry) => entry.ts >= run.startedAt);
+  const ended = (outcome: LedgerOutcome) => finished.filter((entry) => entry.outcome === outcome);
+  const count = (event: RunEvent) => entries.filter((entry) => entry.event === event).length;
+  return {
+    date: reportDate(run),
+    runId: run.runId,
+    startedAt: run.startedAt,
+    reportedAt: input.now.toISOString(),
+    hoursWorked: Math.round((workedMs(entries) / HOUR_MS) * 10) / 10,
+    restarts: count("run.resumed"),
+    humanInputs: count("human.input.requested"),
+    merged: ended("merged"),
+    failed: ended("failed"),
+    needsHuman: ended("needs-human"),
+    quality: qualityTrend(input),
+    pending: input.pending.slice(0, PENDING_LISTED),
+    pendingTotal: input.pending.length,
+  };
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** A text as a quote inside a list item, cut when it is long. */
+function quote(text: string): string {
+  const trimmed = text.trim();
+  const cut = trimmed.length > QUOTE_CHARS ? `${trimmed.slice(0, QUOTE_CHARS)}…` : trimmed;
+  return cut
+    .split("\n")
+    .map((line) => `  > ${line}`.trimEnd())
+    .join("\n");
+}
+
+function quoted(label: string, text: string | undefined): string[] {
+  return text === undefined || text.trim() === "" ? [] : [`- ${label}:\n\n${quote(text)}`];
+}
+
+function line(label: string, text: string | undefined): string[] {
+  return text === undefined || text.trim() === "" ? [] : [`- ${label}: ${oneLine(text)}`];
+}
+
+function itemLine(entry: LedgerEntry): string {
+  const rounds = entry.reviseRounds ?? 0;
+  const source = entry.source === undefined ? "" : ` (${entry.source})`;
+  const revised = rounds === 0 ? "" : `, ${rounds} revise round${rounds === 1 ? "" : "s"}`;
+  return `- Item: \`${entry.item}\`${source}${revised}`;
+}
+
+function heading(entry: LedgerEntry): string {
+  return `### ${oneLine(entry.title ?? "") || entry.item}`;
+}
+
+function gateOf(entry: LedgerEntry): string | undefined {
+  const gate = entry.detail?.gate;
+  return typeof gate === "string" ? gate : undefined;
+}
+
+function mergedItem(entry: LedgerEntry): string {
+  return [
+    heading(entry),
+    "",
+    ...line("Pull request", entry.pr),
+    itemLine(entry),
+    ...line("SonarQube gate", gateOf(entry)),
+    ...quoted("What changed", entry.summary),
+  ].join("\n");
+}
+
+function unfinishedItem(entry: LedgerEntry): string {
+  return [
+    heading(entry),
+    "",
+    itemLine(entry),
+    ...line("Pull request", entry.pr),
+    ...line("Reason", entry.reason),
+    ...quoted("Last error", entry.lastError),
+  ].join("\n");
+}
+
+function section(title: string, body: readonly string[], none: string): string {
+  return [`## ${title}`, ...(body.length === 0 ? [none] : body)].join("\n\n");
+}
+
+function headline(facts: ReportFacts): string {
+  return [
+    "## Headline",
+    "",
+    `- Merged: ${facts.merged.length}`,
+    `- Failed: ${facts.failed.length}`,
+    `- Left for a human: ${facts.needsHuman.length}`,
+    `- Hours worked: ${facts.hoursWorked.toFixed(1)}`,
+    `- Restarts survived: ${facts.restarts}`,
+    `- Human input requested: ${facts.humanInputs}`,
+  ].join("\n");
+}
+
+function shown(value: number | undefined, unit = ""): string {
+  return value === undefined ? "n/a" : `${Math.round(value * 10) / 10}${unit}`;
+}
+
+function qualityTable(quality: ReportFacts["quality"]): string {
+  const { start, end } = quality;
+  return [
+    "## Quality trend",
+    "",
+    "| | Start of shift | End of shift |",
+    "| --- | --- | --- |",
+    `| Open SonarQube issues | ${shown(start?.issues)} | ${shown(end?.issues)} |`,
+    `| Coverage | ${shown(start?.coverage, "%")} | ${shown(end?.coverage, "%")} |`,
+  ].join("\n");
+}
+
+/** The sections of a report that are facts alone: what the Reporter agent is given to read. */
+export function renderFacts(facts: ReportFacts): string {
+  return [
+    headline(facts),
+    section("Merged", facts.merged.map(mergedItem), "Nothing was merged."),
+    section("Needs a human", facts.needsHuman.map(unfinishedItem), "Nothing was left for a human."),
+    section("Failed", facts.failed.map(unfinishedItem), "Nothing failed."),
+    qualityTable(facts.quality),
+  ].join("\n\n");
+}
+
+/** The items waiting in the backlog, one line each; "" when nothing waits. */
+export function pendingList(facts: ReportFacts): string {
+  return facts.pending
+    .map(
+      (item) =>
+        `- \`${item.id}\` (${item.source}, priority ${item.priority}): ${oneLine(item.title)}`,
+    )
+    .join("\n");
+}
+
+/** What the crew would do next, from the backlog alone: used when the Reporter agent gave none. */
+export function nextFromBacklog(facts: ReportFacts): string {
+  if (facts.pendingTotal === 0) return "The backlog is empty: nothing waits for the next shift.";
+  const more = facts.pendingTotal - facts.pending.length;
+  return [
+    `${facts.pendingTotal} backlog item${facts.pendingTotal === 1 ? " waits" : "s wait"} for the next shift. The most urgent first:`,
+    "",
+    pendingList(facts),
+    ...(more > 0 ? ["", `And ${more} more.`] : []),
+  ].join("\n");
+}
+
+/** The morning report as Markdown: the facts, with the Reporter agent's words around them. */
+export function renderReport(facts: ReportFacts, narrative: Partial<Narrative> = {}): string {
+  const summary = narrative.summary?.trim() ?? "";
+  const next = narrative.next?.trim() || nextFromBacklog(facts);
+  const parts = [
+    `# Night shift report ${facts.date}`,
+    `Run \`${facts.runId}\`, started ${facts.startedAt}, reported ${facts.reportedAt}.`,
+    ...(summary === "" ? [] : [summary]),
+    renderFacts(facts),
+    `## What the crew would do next\n\n${next}`,
+  ];
+  return `${parts.join("\n\n")}\n`;
+}
