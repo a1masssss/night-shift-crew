@@ -90,6 +90,7 @@ The log is the proof of an unattended run: heartbeats show the process was alive
 `reports/<date>.md`, written by the Reporter from the ledger and the run log:
 
 - Headline: items merged, failed, left for a human; hours worked; time on items; Tirion usage of the shift; restarts survived.
+- Restarts, directly below the headline and only when the run had any: one line for each `run.resumed`, oldest first, with the time of the last log line before it, the time of the `run.resumed`, the gap between the two, and the item and step in flight. An item is `none` between items, and a step is `unknown` when the log has none for the item. All of it is derived from the run log.
 - Per merged item: title, PR link, time taken, Tirion usage, what changed, Sonar gate result.
 - Needs a human: each item with the time taken, the Tirion usage, the reason and the last error.
 - Time taken is the wall time from `item.started` to `item.finished` in the run log, without the time the process was down between a kill and its `run.resumed`.
