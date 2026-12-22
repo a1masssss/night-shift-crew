@@ -1,0 +1,306 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runTask, STEP_ROLES, TASK_STEPS } from "../src/workflow.ts";
+import { ITEM, taskFixture } from "./fakes.ts";
+import { tempDir } from "./helpers.ts";
+
+test("a green item goes from plan to merge and into the ledger", async (t) => {
+  const { world, ledger, checkpoints, runLog, options } = taskFixture(tempDir(t));
+
+  const result = await runTask(options);
+
+  assert.equal(result.status, "finished");
+  assert.equal(result.resumed, false);
+  assert.deepEqual(world.started(), ["plan", "code", "verify", "open_pr", "gate", "merge"]);
+  assert.deepEqual(ledger.entries(), [
+    {
+      ts: "2026-12-22T20:00:00.000Z",
+      item: "todo-1",
+      outcome: "merged",
+      source: "todo",
+      title: "Handle the empty list",
+      pr: "https://github.example/pull/1",
+      summary: "Implemented in round-0.",
+      reviseRounds: 0,
+      detail: { gate: "Quality gate passed" },
+    },
+  ]);
+  assert.deepEqual(result.entry, ledger.get("todo-1"));
+  assert.deepEqual(checkpoints.items(), []);
+  assert.deepEqual(world.state().prs, { "night/todo-1": { number: 1, open: false, merged: true } });
+  assert.deepEqual(
+    runLog.entries().map((entry) => `${entry.event} ${entry.detail?.step ?? ""}`.trim()),
+    [
+      "item.started",
+      ...["plan", "code", "verify", "open_pr"].flatMap((step) => [
+        `step.started ${step}`,
+        `step.finished ${step}`,
+      ]),
+      "step.started gate",
+      "gate.passed",
+      "step.finished gate",
+      "step.started merge",
+      "pr.merged",
+      "step.finished merge",
+      "step.started record",
+      "step.finished record",
+      "item.finished",
+    ].toSpliced(8, 0, "pr.opened"),
+  );
+  const logged = runLog.entries();
+  assert.equal(logged.find((entry) => entry.detail?.step === "code")?.role, "coder");
+  assert.deepEqual(logged.at(-1)?.detail, {
+    outcome: "merged",
+    pr: "https://github.example/pull/1",
+  });
+});
+
+test("the planner reads the item and the coder gets its brief", async (t) => {
+  const { world, options } = taskFixture(tempDir(t));
+
+  await runTask(options);
+
+  const [plan] = world.startsOf("plan");
+  assert.match(String(plan?.prompt), /Work item todo-1 \(source: todo, priority 2\)/);
+  assert.match(String(plan?.prompt), /src\/list\.ts:12 TODO handle the empty list/);
+  const [code] = world.startsOf("code");
+  assert.equal(code?.label, "round-0");
+  assert.equal(code?.resume, null);
+  assert.match(String(code?.prompt), /Task brief from the Planner:\nGoal: handle the empty list\./);
+  assert.match(String(code?.prompt), /Do not push/);
+});
+
+test("failed local checks go back to code with the output, in the same session", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), { script: { verify: [false] } });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started(), [
+    "plan",
+    "code",
+    "verify",
+    "code",
+    "verify",
+    "open_pr",
+    "gate",
+    "merge",
+  ]);
+  const [, second] = world.startsOf("code");
+  assert.equal(second?.label, "round-1");
+  assert.equal(second?.resume, "sess_todo-1");
+  assert.match(String(second?.prompt), /^Revise round 1 /);
+  assert.match(String(second?.prompt), /`npm run check` fails on your branch.*\ncheck failure 1/);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("a red gate hands the findings to the coder and reuses the pull request", async (t) => {
+  const { world, ledger, runLog, options } = taskFixture(tempDir(t), {
+    script: { gate: [false] },
+  });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started().slice(4), [
+    "gate",
+    "code",
+    "verify",
+    "open_pr",
+    "gate",
+    "merge",
+  ]);
+  assert.match(String(world.startsOf("code")[1]?.prompt), /quality gate. Findings:\nfinding 1/);
+  assert.equal(world.state().opened, 1);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  const events = runLog.entries().map((entry) => entry.event);
+  assert.equal(events.filter((event) => event === "pr.opened").length, 1);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("gate.")),
+    ["gate.failed", "gate.passed"],
+  );
+});
+
+test("after 3 revise rounds the pull request is closed and the item left for a human", async (t) => {
+  const { world, ledger, checkpoints, options } = taskFixture(tempDir(t), {
+    script: { gate: [false, false, false, false] },
+  });
+
+  const result = await runTask(options);
+
+  assert.equal(world.startsOf("code").length, 4);
+  assert.equal(world.startsOf("gate").length, 4);
+  assert.equal(world.startsOf("merge").length, 0);
+  assert.deepEqual(world.startsOf("give_up"), [
+    {
+      step: "give_up",
+      phase: "start",
+      pr: 1,
+      reason: "Not green after 3 revise rounds: the quality gate did not pass",
+    },
+  ]);
+  assert.deepEqual(world.state().prs["night/todo-1"], { number: 1, open: false, merged: false });
+  assert.deepEqual(world.state().needsHuman, ["todo-1"]);
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.equal(
+    result.entry?.reason,
+    "Not green after 3 revise rounds: the quality gate did not pass",
+  );
+  assert.equal(result.entry?.lastError, "finding 4");
+  assert.equal(result.entry?.reviseRounds, 3);
+  assert.equal(ledger.entries().length, 1);
+  assert.deepEqual(checkpoints.items(), []);
+});
+
+test("a failed Tirion run counts against the revise limit", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), {
+    script: { code: [false, false, false, false] },
+  });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started(), ["plan", "code", "code", "code", "code", "give_up"]);
+  assert.match(String(world.startsOf("code")[1]?.prompt), /ended with an error:\nTirion exited/);
+  assert.equal(world.startsOf("give_up")[0]?.pr, null);
+  const entry = ledger.get("todo-1");
+  assert.equal(entry?.outcome, "needs-human");
+  assert.equal(entry?.reason, "Not green after 3 revise rounds: Tirion failed");
+  assert.equal(entry?.pr, undefined);
+});
+
+test("one failed Tirion run is revised and the item still merges", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), { script: { code: [false] } });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started(), ["plan", "code", "code", "verify", "open_pr", "gate", "merge"]);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+});
+
+test("a pull request that cannot be merged is recorded as failed", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t), { script: { merge: [false] } });
+
+  await runTask(options);
+
+  const entry = ledger.get("todo-1");
+  assert.equal(entry?.outcome, "failed");
+  assert.equal(entry?.reason, "The branch is behind main");
+  assert.equal(entry?.pr, "https://github.example/pull/1");
+});
+
+test("an item in the ledger is never run again", async (t) => {
+  const { world, ledger, checkpoints, options } = taskFixture(tempDir(t));
+  const first = await runTask(options);
+  const calls = world.calls().length;
+  checkpoints.save({
+    item: ITEM.id,
+    workflowId: "nightshift-task",
+    workflowRunId: "workflow_run_old",
+    input: null,
+    checkpoint: {
+      id: "left-over",
+      phase: "after_superstep",
+      superstep: 1,
+      createdAt: "2026-12-22T20:00:00.000Z",
+      completedNodeIds: ["plan"],
+      scheduledNodeIds: ["plan"],
+      matchedEdgeIds: [],
+      nextNodeIds: ["code"],
+      state: {},
+    },
+  });
+
+  const again = await runTask(options);
+
+  assert.deepEqual(again, { status: "finished", resumed: false, entry: first.entry });
+  assert.equal(world.calls().length, calls);
+  assert.equal(ledger.entries().length, 1);
+  assert.deepEqual(checkpoints.items(), []);
+});
+
+test("a step that throws ends the item as failed, with the step named", async (t) => {
+  const { world, ledger, checkpoints, runLog, options } = taskFixture(tempDir(t), {
+    script: { throwAt: "gate" },
+  });
+
+  const result = await runTask(options);
+
+  assert.equal(result.status, "finished");
+  assert.equal(result.entry?.outcome, "failed");
+  assert.equal(result.entry?.reason, "The gate step failed");
+  assert.match(String(result.entry?.lastError), /gate is down/);
+  assert.deepEqual(world.started().slice(-2), ["open_pr", "gate"]);
+  assert.equal(ledger.entries().length, 1);
+  assert.deepEqual(checkpoints.items(), []);
+  const gate = runLog.entries().filter((entry) => entry.detail?.step === "gate");
+  assert.deepEqual(
+    gate.map((entry) => entry.detail?.status ?? "started"),
+    ["started", "failed"],
+  );
+});
+
+test("a drained run stops after the step in flight and resumes without repeating it", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, {
+    hook: (step, phase) => {
+      if (step === "verify" && phase === "effect") drain.abort();
+    },
+  });
+
+  const stopped = await runTask({ ...first.options, drain: drain.signal });
+
+  assert.deepEqual(stopped, { status: "interrupted", resumed: false });
+  assert.deepEqual(first.world.started(), ["plan", "code", "verify"]);
+  assert.deepEqual(first.checkpoints.items(), ["todo-1"]);
+  assert.deepEqual(first.checkpoints.load("todo-1")?.checkpoint.nextNodeIds, ["open_pr"]);
+  assert.equal(first.ledger.entries().length, 0);
+
+  const second = taskFixture(dir);
+  const resumed = await runTask(second.options);
+
+  assert.equal(resumed.status, "finished");
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.entry?.outcome, "merged");
+  assert.deepEqual(second.world.started(), ["plan", "code", "verify", "open_pr", "gate", "merge"]);
+  assert.equal(second.ledger.entries().length, 1);
+  assert.deepEqual(second.checkpoints.items(), []);
+  const started = second.runLog.entries().filter((entry) => entry.event === "item.started");
+  assert.deepEqual(
+    started.map((entry) => entry.detail?.resumed),
+    [false, true],
+  );
+});
+
+test("a checkpoint of a different workflow graph starts the item again", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, { hook: () => drain.abort() });
+  await runTask({ ...first.options, drain: drain.signal });
+  const saved = first.checkpoints.load("todo-1");
+  assert.ok(saved);
+  assert.deepEqual(saved.checkpoint.nextNodeIds, ["code"]);
+  assert.equal(typeof saved.checkpoint.graphFingerprint, "string");
+  first.checkpoints.save({
+    ...saved,
+    checkpoint: { ...saved.checkpoint, graphFingerprint: "another-graph" },
+  });
+
+  const second = taskFixture(dir);
+  const result = await runTask(second.options);
+
+  assert.equal(result.entry?.outcome, "merged");
+  assert.deepEqual(second.world.started(), [
+    "plan",
+    "plan",
+    "code",
+    "verify",
+    "open_pr",
+    "gate",
+    "merge",
+  ]);
+  assert.equal(second.ledger.entries().length, 1);
+});
+
+test("every step has a role for the run log", () => {
+  assert.deepEqual(Object.keys(STEP_ROLES), [...TASK_STEPS]);
+});
