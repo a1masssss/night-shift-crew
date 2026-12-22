@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import type { Fetch } from "../src/http.ts";
 
 /** A fresh directory that is deleted when the test ends. */
 export function tempDir(t: TestContext): string {
@@ -18,4 +19,48 @@ export function fakeClock(start = "2026-12-22T20:00:00.000Z", stepMs = 1000): ()
     next += stepMs;
     return now;
   };
+}
+
+/** What a fake server answers: a response, or the error a dead connection throws. */
+export type FakeReply =
+  { readonly status?: number; readonly json?: unknown; readonly text?: string } | Error;
+
+export interface FakeRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  /** The parsed JSON body, when the request has one. */
+  readonly body?: unknown;
+}
+
+/**
+ * A `fetch` that reaches no network. A request is answered by the first route whose key is part
+ * of its `METHOD url` line; a list of replies is served in order and its last one repeats. A
+ * request no route matches gets a 404.
+ */
+export function fakeFetch(routes: Record<string, FakeReply | readonly FakeReply[]>) {
+  const requests: FakeRequest[] = [];
+  const served = new Map<string, number>();
+  const next = (key: string): FakeReply => {
+    const route = routes[key];
+    const replies: readonly FakeReply[] = Array.isArray(route) ? route : [route as FakeReply];
+    const index = served.get(key) ?? 0;
+    served.set(key, index + 1);
+    return replies[Math.min(index, replies.length - 1)] ?? {};
+  };
+  const fetch: Fetch = async (url, init) => {
+    requests.push({
+      method: init.method,
+      url,
+      headers: init.headers,
+      ...(init.body === undefined ? {} : { body: JSON.parse(init.body) }),
+    });
+    const line = `${init.method} ${url}`;
+    const key = Object.keys(routes).find((route) => line.includes(route));
+    const reply = key === undefined ? { status: 404, json: { message: "Not Found" } } : next(key);
+    if (reply instanceof Error) throw reply;
+    const text = reply.text ?? (reply.json === undefined ? "" : JSON.stringify(reply.json));
+    return { status: reply.status ?? 200, text: async () => text };
+  };
+  return { fetch, requests };
 }
