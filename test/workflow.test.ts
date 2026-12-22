@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Ledger } from "../src/ledger.ts";
 import { CrewMemory } from "../src/memory.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import { runTask, STEP_ROLES, TASK_STEPS } from "../src/workflow.ts";
-import { ITEM, taskFixture } from "./fakes.ts";
+import type { Workspace } from "../src/worktree.ts";
+import { ITEM, type TaskFixture, taskFixture, type WorldScript } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
 
 test("a green item goes from plan to merge and into the ledger", async (t) => {
@@ -31,8 +33,8 @@ test("a green item goes from plan to merge and into the ledger", async (t) => {
   assert.deepEqual(result.entry, ledger.get("todo-1"));
   assert.deepEqual(checkpoints.items(), []);
   assert.deepEqual(world.state().prs, { "night/todo-1": { number: 1, open: false, merged: true } });
-  // Merged: the worktree is not needed any more.
-  assert.deepEqual(world.state().released, { "todo-1": true });
+  // Merged: the worktree and the branch of the item are removed, once.
+  assert.deepEqual(world.state().released, ["todo-1"]);
   assert.deepEqual(
     runLog.entries().map((entry) => `${entry.event} ${entry.detail?.step ?? ""}`.trim()),
     [
@@ -145,8 +147,8 @@ test("after 3 revise rounds the pull request is closed and the item left for a h
   ]);
   assert.deepEqual(world.state().prs["night/todo-1"], { number: 1, open: false, merged: false });
   assert.deepEqual(world.state().needsHuman, ["todo-1"]);
-  // Left for a human: the worktree keeps its files.
-  assert.deepEqual(world.state().released, { "todo-1": false });
+  // Given up: the worktree and the branch of the item are removed all the same, once.
+  assert.deepEqual(world.state().released, ["todo-1"]);
   assert.equal(result.entry?.outcome, "needs-human");
   assert.equal(
     result.entry?.reason,
@@ -195,7 +197,7 @@ test("a pull request that cannot be merged is recorded as failed", async (t) => 
 });
 
 test("a worktree that cannot be freed does not change how the item ended", async (t) => {
-  const { ledger, checkpoints, options } = taskFixture(tempDir(t));
+  const { ledger, checkpoints, runLog, options } = taskFixture(tempDir(t));
   const workspace = {
     ...options.deps.workspace,
     release: async () => {
@@ -207,7 +209,67 @@ test("a worktree that cannot be freed does not change how the item ended", async
 
   assert.equal(result.status, "finished");
   assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.entries().length, 1);
   assert.deepEqual(checkpoints.items(), []);
+  // The failure is logged as a warning, before the item is reported finished.
+  const [warning, finished] = runLog.entries().slice(-2);
+  assert.equal(warning?.event, "worktree.cleanup.failed");
+  assert.equal(warning?.item, "todo-1");
+  assert.deepEqual(warning?.detail, { error: "Error: git is down" });
+  assert.equal(finished?.event, "item.finished");
+  assert.deepEqual(finished?.detail, {
+    outcome: "merged",
+    pr: "https://github.example/pull/1",
+  });
+});
+
+/** A workspace that notes what the ledger held for the item at each cleanup. */
+function releaseSpy(fixture: TaskFixture) {
+  const seen: (string | undefined)[] = [];
+  const workspace: Workspace = {
+    ...fixture.options.deps.workspace,
+    release: async (item) => void seen.push(fixture.ledger.get(item.id)?.outcome),
+  };
+  const options = { ...fixture.options, deps: { ...fixture.options.deps, workspace } };
+  return { seen, options };
+}
+
+const ENDINGS: readonly { outcome: string; script: WorldScript }[] = [
+  { outcome: "merged", script: {} },
+  { outcome: "needs-human", script: { gate: [false, false, false, false] } },
+  { outcome: "failed", script: { throwAt: "gate" } },
+];
+
+for (const { outcome, script } of ENDINGS) {
+  test(`an item recorded as ${outcome} is cleaned up once, after its ledger entry`, async (t) => {
+    const { seen, options } = releaseSpy(taskFixture(tempDir(t), { script }));
+
+    const result = await runTask(options);
+
+    assert.equal(result.entry?.outcome, outcome);
+    // The entry was in the ledger when the cleanup was asked for.
+    assert.deepEqual(seen, [outcome]);
+  });
+}
+
+/** A ledger whose file cannot be written. */
+class FullDiskLedger extends Ledger {
+  override record(): never {
+    throw new Error("disk full");
+  }
+}
+
+test("an item whose ledger entry cannot be written keeps its worktree and branch", async (t) => {
+  const dir = tempDir(t);
+  const ledger = new FullDiskLedger({ path: join(dir, "ledger.jsonl") });
+  const { world, checkpoints, options } = taskFixture(dir, { ledger });
+
+  await assert.rejects(runTask(options), /disk full/);
+
+  assert.equal(world.state().released, undefined);
+  assert.deepEqual(ledger.entries(), []);
+  // Not finished: the checkpoint stays, and the item is taken up again.
+  assert.deepEqual(checkpoints.items(), ["todo-1"]);
 });
 
 test("an item in the ledger is never run again", async (t) => {
@@ -235,8 +297,8 @@ test("an item in the ledger is never run again", async (t) => {
   const again = await runTask(options);
 
   assert.deepEqual(again, { status: "finished", resumed: false, entry: first.entry });
-  // The worktree a killed process may have left is freed again, which is safe to repeat.
-  assert.deepEqual(world.state().released, { "todo-1": true });
+  // What a killed process may have left is cleaned up again, which is safe to repeat.
+  assert.deepEqual(world.state().released, ["todo-1", "todo-1"]);
   assert.equal(world.calls().length, calls);
   assert.equal(ledger.entries().length, 1);
   assert.deepEqual(checkpoints.items(), []);
@@ -279,6 +341,8 @@ test("a drained run stops after the step in flight and resumes without repeating
   assert.deepEqual(first.checkpoints.items(), ["todo-1"]);
   assert.deepEqual(first.checkpoints.load("todo-1")?.checkpoint.nextNodeIds, ["open_pr"]);
   assert.equal(first.ledger.entries().length, 0);
+  // In flight: the worktree and the branch are what the resumed run goes on with.
+  assert.equal(first.world.state().released, undefined);
 
   const second = taskFixture(dir);
   const resumed = await runTask(second.options);

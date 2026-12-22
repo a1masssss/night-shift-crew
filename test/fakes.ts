@@ -49,8 +49,8 @@ export interface WorldState {
   closed: number;
   needsHuman: string[];
   worktrees: string[];
-  /** The items whose worktree was released, and whether each was released as merged. */
-  released?: Record<string, boolean>;
+  /** The item of every cleanup of a worktree and its branch, in the order they were asked for. */
+  released?: string[];
 }
 
 export interface WorldCall {
@@ -179,9 +179,9 @@ export class FakeWorld {
         const passed = this.#script.verify?.[finished] ?? true;
         return { passed, output: passed ? "all checks passed" : `check failure ${finished + 1}` };
       }),
-    release: async (item, merged) => {
+    release: async (item) => {
       this.#update((state) => {
-        state.released = { ...state.released, [item.id]: merged };
+        state.released = [...(state.released ?? []), item.id];
       });
     },
   };

@@ -33,7 +33,7 @@ plan → code → verify → open_pr → gate → merge → record
 
 `verify` runs `npm run check` in the worktree. `gate` polls the SonarQube quality gate and the GitHub checks of the pull request. Anything that is not green goes through `revise`, which hands the failure back to Tirion in the same session. After 3 revise rounds the pull request is closed, the item is labelled `needs-human` and the reason is recorded.
 
-Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger its worktree is freed: a merged item's worktree is removed, any other keeps its files for a human and loses only `node_modules`. The branch stays either way.
+Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger, merged or given up, its worktree and its local `night/...` branch are removed, by force and for that item alone; the pull request and the remote branch stay. The cleanup is safe to repeat after a kill, and what it cannot remove is logged as `worktree.cleanup.failed` without changing how the item ended.
 
 The supervisor loops over the backlog until the configured end time, then runs the Reporter.
 
@@ -148,7 +148,7 @@ Every number, link and list in the report comes from the ledger, the run log and
   checkpoints/          the latest workflow checkpoint of each item in flight
   tirion/<item-id>/     the result file and session export of each Tirion run
   memory/               the lessons the crew keeps across nights
-  worktrees/            one git worktree per item in flight or left for a human, inside the target checkout
+  worktrees/            one git worktree per item in flight, inside the target checkout
 ```
 
 ## Memory

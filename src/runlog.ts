@@ -22,6 +22,7 @@ export const RUN_EVENTS = [
   // Beyond the events the specification lists: what the supervisor itself did.
   "backlog.scanned",
   "log.publish.failed",
+  "worktree.cleanup.failed",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

@@ -1,7 +1,7 @@
 import { existsSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Sandbox } from "@future-agi/omega-core";
-import { type BacklogItem, itemBranch, itemSlug } from "./item.ts";
+import { type BacklogItem, BRANCH_PREFIX, itemBranch, itemSlug } from "./item.ts";
 
 export interface CommandResult {
   readonly exitCode: number;
@@ -61,11 +61,11 @@ export interface Workspace {
   /** Runs the local checks in a worktree. */
   check(worktree: string): Promise<CheckResult>;
   /**
-   * Frees what a finished item's worktree holds. A merged item's worktree is removed. Any other
-   * keeps its files for the human who takes it up, and loses only its installed dependencies.
-   * The branch stays either way. Safe to call again.
+   * Removes a finished item's worktree and its local branch, with whatever is left in them:
+   * uncommitted changes and commits that were never merged go too. The remote branch and the
+   * pull request are not touched. Safe to call again, from any state a kill left behind.
    */
-  release(item: BacklogItem, merged: boolean): Promise<void>;
+  release(item: BacklogItem): Promise<void>;
 }
 
 export const DEFAULT_CHECK_COMMAND: readonly string[] = ["npm", "run", "check"];
@@ -108,6 +108,22 @@ export interface GitWorkspaceOptions {
   readonly removeDir?: (path: string) => void;
   /** Whether a file is there; tests pass a fake. */
   readonly exists?: (path: string) => boolean;
+  /** Told what a cleanup refused to remove or could not remove. @default nobody is told */
+  readonly warn?: (message: string) => void;
+}
+
+/**
+ * The branch and the worktree of an item, from its id alone: the one place both names are made,
+ * for the step that creates them and for the cleanup that removes them.
+ */
+export function itemWorkspace(worktreesDir: string, id: string): ItemWorkspace {
+  return { branch: itemBranch(id), worktree: resolve(worktreesDir, itemSlug(id)) };
+}
+
+/** True when the path is below the directory, and is not the directory itself. */
+function isInside(dir: string, path: string): boolean {
+  const below = relative(resolve(dir), resolve(path));
+  return below !== "" && below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below);
 }
 
 /** The end of a command's output, standard output first. */
@@ -119,7 +135,8 @@ export function outputTail(result: CommandResult, chars: number = OUTPUT_TAIL_CH
 /**
  * One git worktree per item, on branch `night/<item-id>`. Both names come from the item id, so
  * the step that was running when the process died finds the same worktree when it runs again.
- * Each worktree has its own installed dependencies, which go when the item is finished.
+ * Each worktree has its own installed dependencies. Worktree and branch go when the item is
+ * finished.
  */
 export class GitWorkspace implements Workspace {
   readonly #options: GitWorkspaceOptions;
@@ -131,20 +148,72 @@ export class GitWorkspace implements Workspace {
   }
 
   pathFor(item: string): string {
-    return resolve(this.#options.worktreesDir, itemSlug(item));
+    return itemWorkspace(this.#options.worktreesDir, item).worktree;
   }
 
   async prepare(item: BacklogItem): Promise<ItemWorkspace> {
-    const workspace = { branch: itemBranch(item.id), worktree: this.pathFor(item.id) };
+    const workspace = itemWorkspace(this.#options.worktreesDir, item.id);
     if (!(await this.#isReady(workspace))) await this.#add(workspace);
     await this.#install(workspace.worktree);
     return workspace;
   }
 
-  async release(item: BacklogItem, merged: boolean): Promise<void> {
-    const worktree = this.pathFor(item.id);
-    if (merged) await this.#clear(worktree);
-    else this.#removeDir(join(worktree, DEPENDENCIES_DIR));
+  async release(item: BacklogItem): Promise<void> {
+    await this.remove(itemWorkspace(this.#options.worktreesDir, item.id));
+  }
+
+  /**
+   * Removes one worktree and one local branch, by force: a given-up item may have uncommitted
+   * changes, and a squash-merged branch looks unmerged to git. Anything that is not a directory
+   * inside the worktrees directory on a branch of the crew is refused before git is asked. What
+   * is gone already is skipped, and what cannot be removed is a warning, never an error.
+   */
+  async remove(workspace: ItemWorkspace): Promise<void> {
+    if (!this.#isOwn(workspace)) {
+      this.#options.warn?.(
+        `Refused to remove ${workspace.worktree} and branch ${workspace.branch}: not an item's worktree and branch`,
+      );
+      return;
+    }
+    await this.#attempt(() => this.#removeWorktree(workspace.worktree));
+    await this.#attempt(() => this.#removeBranch(workspace.branch));
+  }
+
+  #isOwn(workspace: ItemWorkspace): boolean {
+    return (
+      isInside(this.#options.worktreesDir, workspace.worktree) &&
+      workspace.branch.startsWith(BRANCH_PREFIX) &&
+      workspace.branch !== BRANCH_PREFIX
+    );
+  }
+
+  /** One part of a cleanup: its failure is told and does not stop the part after it. */
+  async #attempt(part: () => Promise<void>): Promise<void> {
+    try {
+      await part();
+    } catch (error) {
+      this.#options.warn?.(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * Removes the directory and git's record of the worktree. `git worktree remove` fails when a
+   * kill left only one of the two, so the directory is deleted and the record pruned after it:
+   * the prune is what tells whether git could be asked at all.
+   */
+  async #removeWorktree(worktree: string): Promise<void> {
+    const pruned = await this.#clear(worktree);
+    if (pruned.exitCode !== 0) {
+      throw new Error(`git worktree prune failed for ${worktree}: ${outputTail(pruned)}`);
+    }
+  }
+
+  async #removeBranch(branch: string): Promise<void> {
+    if (!(await this.#branchExists(branch))) return;
+    const deleted = await this.#git(["branch", "-D", branch]);
+    if (deleted.exitCode !== 0) {
+      throw new Error(`git branch -D failed for ${branch}: ${outputTail(deleted)}`);
+    }
   }
 
   async #add(workspace: ItemWorkspace): Promise<void> {
@@ -210,11 +279,15 @@ export class GitWorkspace implements Workspace {
     return head.exitCode === 0 && head.stdout.trim() === workspace.branch;
   }
 
-  /** Removes a half-made worktree, so `git worktree add` starts from nothing. */
-  async #clear(worktree: string): Promise<void> {
+  /**
+   * Removes a worktree in whatever state it is, half-made included, so `git worktree add` starts
+   * from nothing. Resolves with what the prune answered. The prune deletes no files: it drops
+   * git's record of worktrees whose directory is gone.
+   */
+  async #clear(worktree: string): Promise<CommandResult> {
     await this.#git(["worktree", "remove", "--force", worktree]);
     this.#removeDir(worktree);
-    await this.#git(["worktree", "prune"]);
+    return this.#git(["worktree", "prune"]);
   }
 
   async #branchExists(branch: string): Promise<boolean> {

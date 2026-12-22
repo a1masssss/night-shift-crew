@@ -257,14 +257,21 @@ function recordFailure(options: TaskRunOptions, output: AgentWorkflowRunOutput):
 }
 
 /**
- * Frees the worktree of an item that is in the ledger. Housekeeping only: an item ends the same
- * way whether its worktree could be freed or not.
+ * Removes the worktree and the local branch of an item that is in the ledger, and of that item
+ * alone. Every ledger outcome is final, so there is none to keep them for. Housekeeping only: an
+ * item ends the same way whether they could be removed or not.
  */
-async function release(options: TaskRunOptions, entry: LedgerEntry): Promise<void> {
+async function release(options: TaskRunOptions): Promise<void> {
+  const { item, deps } = options;
   try {
-    await options.deps.workspace.release(options.item, entry.outcome === "merged");
-  } catch {
+    await deps.workspace.release(item);
+  } catch (error) {
     // Left on disk: the next night's worktree of another item does not depend on it.
+    deps.log?.("worktree.cleanup.failed", {
+      item: item.id,
+      role: "supervisor",
+      detail: { error: String(error) },
+    });
   }
 }
 
@@ -275,7 +282,7 @@ async function finish(
 ): Promise<TaskRunResult> {
   // The ledger first: an item with an entry and a leftover checkpoint is finished all the same.
   options.checkpoints.remove(options.item.id);
-  await release(options, entry);
+  await release(options);
   options.deps.log?.("item.finished", {
     item: options.item.id,
     role: "supervisor",
@@ -294,8 +301,8 @@ export async function runTask(options: TaskRunOptions): Promise<TaskRunResult> {
   const done = deps.ledger.get(item.id);
   if (done) {
     checkpoints.remove(item.id);
-    // A process killed after the ledger entry may have left the worktree behind.
-    await release(options, done);
+    // A process killed after the ledger entry may have left the worktree and the branch behind.
+    await release(options);
     return { status: "finished", resumed: false, entry: done };
   }
   const saved = checkpoints.load(item.id);
