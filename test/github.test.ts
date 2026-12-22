@@ -275,6 +275,47 @@ test("the open issues of a label are listed without the pull requests", async ()
   );
 });
 
+test("an issue is opened with its labels, and its text can be replaced", async () => {
+  const answer = {
+    number: 31,
+    title: "Night shift report",
+    body: "The report.",
+    html_url: "https://github.com/acme/app/issues/31",
+    labels: [{ name: "night-shift-report" }],
+  };
+  const { github, requests } = client({ "/issues": { json: answer } });
+  const issue = {
+    number: 31,
+    title: "Night shift report",
+    body: "The report.",
+    url: "https://github.com/acme/app/issues/31",
+    labels: ["night-shift-report"],
+  };
+
+  const created = await github.createIssue({
+    title: "Night shift report",
+    body: "The report.",
+    labels: ["night-shift-report"],
+  });
+  await github.createIssue({ title: "Bare", body: "" });
+  const updated = await github.updateIssue(31, "The report, again.");
+
+  assert.deepEqual(created, issue);
+  assert.deepEqual(updated, issue);
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [
+      [
+        "POST",
+        `${REPO}/issues`,
+        { title: "Night shift report", body: "The report.", labels: ["night-shift-report"] },
+      ],
+      ["POST", `${REPO}/issues`, { title: "Bare", body: "", labels: [] }],
+      ["PATCH", `${REPO}/issues/31`, { body: "The report, again." }],
+    ],
+  );
+});
+
 test("an item made from a GitHub issue knows its issue number", () => {
   const item = { source: GITHUB_ISSUES_SOURCE, title: "t", detail: "", priority: 1 };
 

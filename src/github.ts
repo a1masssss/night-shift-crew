@@ -56,6 +56,12 @@ export interface Issue {
   readonly labels: readonly string[];
 }
 
+export interface NewIssue {
+  readonly title: string;
+  readonly body: string;
+  readonly labels?: readonly string[];
+}
+
 export interface NewPullRequest {
   readonly branch: string;
   /** The branch the pull request is against. */
@@ -240,6 +246,23 @@ export class GitHubClient {
     return asRecords(body)
       .filter((issue) => issue.pull_request === undefined && typeof issue.number === "number")
       .map(issueOf);
+  }
+
+  /** Opens an issue. A label the repository does not have yet is created with it. */
+  async createIssue(issue: NewIssue): Promise<Issue> {
+    const body = await this.#api.send("POST", `${this.#repo}/issues`, {
+      title: issue.title,
+      body: issue.body,
+      labels: [...(issue.labels ?? [])],
+    });
+    return issueOf(asRecord(body));
+  }
+
+  /** Replaces the text of an issue. */
+  async updateIssue(number: number, body: string): Promise<Issue> {
+    return issueOf(
+      asRecord(await this.#api.send("PATCH", `${this.#repo}/issues/${number}`, { body })),
+    );
   }
 
   async closePullRequest(number: number): Promise<void> {
