@@ -4,11 +4,16 @@ import {
   asRecord,
   asRecords,
   asString,
+  DEFAULT_HTTP_BACKOFF_MS,
+  DEFAULT_MAX_RETRY_AFTER_MS,
+  type Fetch,
   HttpError,
   isTransient,
   JsonApi,
   type JsonApiOptions,
+  parseRetryAfter,
   REQUEST_TIMEOUT_MS,
+  retryDelayMs,
 } from "../src/http.ts";
 import { type FakeReply, fakeFetch } from "./helpers.ts";
 
@@ -61,6 +66,172 @@ test("a read is tried again after a transient failure, with a growing wait", asy
   assert.deepEqual(await service.get("/things"), { ok: true });
   assert.equal(requests.length, 3);
   assert.deepEqual(sleeps, [1000, 2000]);
+});
+
+/** The injected clock: a fixed instant, so no test reads the wall clock. */
+const NOW_MS = Date.UTC(2026, 9, 21, 7, 28, 0);
+const httpDate = (offsetMs: number) => new Date(NOW_MS + offsetMs).toUTCString();
+
+/**
+ * A service that answers `/things` with `status` and then with a success, sending the
+ * `Retry-After` header given with both.
+ */
+function throttled(status: number, retryAfter?: string, options: Partial<JsonApiOptions> = {}) {
+  const { fetch, requests } = fakeFetch({
+    "/things": [{ status, text: "slow down" }, { json: { ok: true } }],
+  });
+  const sent = new Headers(retryAfter === undefined ? {} : { "Retry-After": retryAfter });
+  const withHeaders: Fetch = async (url, init) => ({ ...(await fetch(url, init)), headers: sent });
+  const sleeps: number[] = [];
+  const service = new JsonApi({
+    name: "Service",
+    baseUrl: "https://api.example",
+    headers: {},
+    fetch: withHeaders,
+    sleep: async (ms) => void sleeps.push(ms),
+    now: () => new Date(NOW_MS),
+    ...options,
+  });
+  return { api: service, requests, sleeps };
+}
+
+interface DelayCase {
+  readonly name: string;
+  readonly status: number;
+  readonly retryAfter?: string;
+  readonly options?: Partial<JsonApiOptions>;
+  readonly delay: number;
+}
+
+const DELAY_CASES: readonly DelayCase[] = [
+  { name: "429 with seconds", status: 429, retryAfter: "7", delay: 7000 },
+  { name: "503 with seconds", status: 503, retryAfter: "7", delay: 7000 },
+  { name: "429 with a date to come", status: 429, retryAfter: httpDate(30_000), delay: 30_000 },
+  { name: "429 with a date gone by", status: 429, retryAfter: httpDate(-30_000), delay: 0 },
+  { name: "429 with zero seconds", status: 429, retryAfter: "0", delay: 0 },
+  {
+    name: "429 with seconds over the default maximum",
+    status: 429,
+    retryAfter: "3600",
+    delay: DEFAULT_MAX_RETRY_AFTER_MS,
+  },
+  {
+    name: "429 with a date over the default maximum",
+    status: 429,
+    retryAfter: httpDate(3_600_000),
+    delay: DEFAULT_MAX_RETRY_AFTER_MS,
+  },
+  {
+    name: "429 with seconds over a maximum of its own",
+    status: 429,
+    retryAfter: "120",
+    options: { maxRetryAfterMs: 10_000 },
+    delay: 10_000,
+  },
+  { name: "429 without the header", status: 429, delay: DEFAULT_HTTP_BACKOFF_MS },
+  { name: "429 with words", status: 429, retryAfter: "abc", delay: DEFAULT_HTTP_BACKOFF_MS },
+  { name: "429 with a decimal", status: 429, retryAfter: "1.5", delay: DEFAULT_HTTP_BACKOFF_MS },
+  { name: "429 with a negative", status: 429, retryAfter: "-5", delay: DEFAULT_HTTP_BACKOFF_MS },
+  {
+    name: "429 with an unreadable header and a backoff of its own",
+    status: 429,
+    retryAfter: "soon",
+    options: { backoffMs: 5 },
+    delay: 5,
+  },
+  { name: "500 with seconds", status: 500, retryAfter: "7", delay: DEFAULT_HTTP_BACKOFF_MS },
+  { name: "502 with seconds", status: 502, retryAfter: "7", delay: DEFAULT_HTTP_BACKOFF_MS },
+];
+
+for (const { name, status, retryAfter, options, delay } of DELAY_CASES) {
+  test(`a read waits ${delay} ms after a ${name}`, async () => {
+    const { api: service, requests, sleeps } = throttled(status, retryAfter, options);
+
+    assert.deepEqual(await service.get("/things"), { ok: true });
+    assert.equal(requests.length, 2);
+    assert.deepEqual(sleeps, [delay]);
+  });
+}
+
+test("a read that is told when to come back waits that long once, then succeeds", async () => {
+  const { api: service, requests, sleeps } = throttled(429, "12");
+
+  assert.deepEqual(await service.get("/things", { page: 1 }), { ok: true });
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    ["https://api.example/things?page=1", "https://api.example/things?page=1"],
+  );
+  assert.deepEqual(sleeps, [12_000]);
+});
+
+test("a read that is told to come back at once still stops at its retries", async () => {
+  const { fetch, requests } = fakeFetch({ "/things": { status: 429, text: "slow down" } });
+  const sleeps: number[] = [];
+  const service = new JsonApi({
+    name: "Service",
+    baseUrl: "https://api.example",
+    headers: {},
+    fetch: async (url, init) => ({
+      ...(await fetch(url, init)),
+      headers: new Headers({ "Retry-After": "0" }),
+    }),
+    sleep: async (ms) => void sleeps.push(ms),
+    now: () => new Date(NOW_MS),
+  });
+
+  await assert.rejects(service.get("/things"), (error) => {
+    assert.ok(error instanceof HttpError);
+    assert.equal(error.retryAfter, "0");
+    assert.equal(error.message, "Service GET /things failed: 429 slow down");
+    return true;
+  });
+  assert.equal(requests.length, 3);
+  assert.deepEqual(sleeps, [0, 0]);
+});
+
+test("a Retry-After header is read as whole seconds or as an HTTP date", () => {
+  assert.equal(parseRetryAfter("7", NOW_MS), 7000);
+  assert.equal(parseRetryAfter(" 120 ", NOW_MS), 120_000);
+  assert.equal(parseRetryAfter("0", NOW_MS), 0);
+  assert.equal(parseRetryAfter("Wed, 21 Oct 2026 07:28:30 GMT", NOW_MS), 30_000);
+  assert.equal(parseRetryAfter(httpDate(90_000), NOW_MS), 90_000);
+  assert.equal(parseRetryAfter(httpDate(0), NOW_MS), 0);
+  assert.equal(parseRetryAfter(httpDate(-1000), NOW_MS), 0);
+  assert.equal(parseRetryAfter("Wed, 21 Oct 2015 07:28:00 GMT", NOW_MS), 0);
+});
+
+test("a Retry-After header that is neither seconds nor an HTTP date is not read", () => {
+  const unreadable = [
+    "",
+    "   ",
+    "abc",
+    "1.5",
+    "-5",
+    "+5",
+    "7s",
+    "0x10",
+    "2026-10-21T07:28:30Z",
+    "21 Oct 2026",
+    "Wed, 21 Foo 2026 07:28:30 GMT",
+  ];
+
+  for (const value of unreadable) assert.equal(parseRetryAfter(value, NOW_MS), undefined, value);
+});
+
+test("the wait before a retry is the one asked for, up to the maximum, or else the backoff", () => {
+  const delay = { backoffMs: 250, maxRetryAfterMs: 5000, nowMs: NOW_MS };
+  const answer = (status: number, retryAfter?: string) =>
+    new HttpError("S GET /p", status, "", retryAfter);
+
+  assert.equal(retryDelayMs(answer(429, "3"), delay), 3000);
+  assert.equal(retryDelayMs(answer(503, "3"), delay), 3000);
+  assert.equal(retryDelayMs(answer(429, "5"), delay), 5000);
+  assert.equal(retryDelayMs(answer(429, "6"), delay), 5000);
+  assert.equal(retryDelayMs(answer(503, httpDate(2000)), delay), 2000);
+  assert.equal(retryDelayMs(answer(429), delay), 250);
+  assert.equal(retryDelayMs(answer(504, "3"), delay), 250);
+  assert.equal(retryDelayMs(new Error("socket hang up"), delay), 250);
+  assert.equal(answer(429).retryAfter, "");
 });
 
 test("a read gives up after its retries", async () => {
