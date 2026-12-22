@@ -225,3 +225,32 @@ test("security hotspots waiting for a review", async () => {
     "https://sonarcloud.io/api/hotspots/search?projectKey=acme_app&status=TO_REVIEW&branch=main&p=1&ps=100",
   );
 });
+
+test("the measures of the project are read by metric key", async () => {
+  const { sonar, requests } = client({
+    "/api/measures/component": {
+      json: {
+        component: {
+          key: "acme_app",
+          measures: [
+            { metric: "coverage", value: "81.4" },
+            { metric: "violations", value: "12" },
+            { metric: "new_coverage", periods: [{ value: "90" }] },
+          ],
+        },
+      },
+    },
+  });
+  const empty = client({ "/api/measures/component": { json: {} } });
+
+  assert.deepEqual(await sonar.measures(["coverage", "violations", "new_coverage"]), {
+    coverage: "81.4",
+    violations: "12",
+  });
+  assert.equal(
+    requests[0]?.url,
+    "https://sonarcloud.io/api/measures/component?component=acme_app&metricKeys=coverage%2Cviolations%2Cnew_coverage",
+  );
+  assert.deepEqual(await empty.sonar.measures(["coverage"], { branch: "main" }), {});
+  assert.match(String(empty.requests[0]?.url), /metricKeys=coverage&branch=main$/);
+});

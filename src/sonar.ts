@@ -202,6 +202,26 @@ export class SonarClient {
     };
   }
 
+  /**
+   * The project's value of each metric named, such as `coverage`, by metric key. A metric
+   * SonarQube has no value for is left out.
+   */
+  async measures(
+    metrics: readonly string[],
+    scope: SonarScope = {},
+  ): Promise<Record<string, string>> {
+    const body = await this.#api.get("/api/measures/component", {
+      component: this.#project,
+      metricKeys: metrics.join(","),
+      ...scopeQuery(scope),
+    });
+    const measures = asRecords(asRecord(asRecord(body).component).measures);
+    const valued = measures.filter((measure) => typeof measure.value === "string");
+    return Object.fromEntries(
+      valued.map((measure) => [asString(measure.metric), asString(measure.value)]),
+    );
+  }
+
   /** A component key is the project key, a colon and the file's path. */
   #file(component: unknown): string {
     const key = asString(component);
