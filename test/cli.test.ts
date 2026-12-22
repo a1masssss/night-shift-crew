@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ import { Ledger } from "../src/ledger.ts";
 import { readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
 import type { CommandResult } from "../src/worktree.ts";
-import { manualTimers, tempDir } from "./helpers.ts";
+import { fakeFetch, manualTimers, tempDir } from "./helpers.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
@@ -474,6 +474,89 @@ test("report needs the credentials, and releases its crew when the Reporter fail
   assert.equal(refused.disposed(), 1);
 });
 
+/** What `doctor` reads of a machine that is ready, and a git that answers for a clean work tree. */
+function readyMachine() {
+  const { fetch, requests } = fakeFetch({
+    "GET https://api.github.com/repos/acme/app": { json: {} },
+    "GET https://sonarcloud.io/api/qualitygates/project_status?projectKey=acme_app": { json: {} },
+  });
+  const git: string[] = [];
+  const context: Partial<CliContext> = {
+    machine: { nodeVersion: "22.18.0", isExecutable: () => true, fetch },
+    commandRunner: (root) => async (command, args) => {
+      git.push([root, command, ...args].join(" "));
+      const inside = args.includes("rev-parse");
+      return { exitCode: 0, stdout: inside ? "true\n" : "", stderr: "" };
+    },
+  };
+  return { context, requests, git };
+}
+
+test("doctor prints one line per check and exits with 0 when the machine is ready", async (t) => {
+  const ready = readyMachine();
+  const env = { ...ENV, PATH: "/usr/bin" };
+  const { context, out, err, dir, setups } = setup(t, { env, context: ready.context });
+
+  assert.equal(await main(["doctor"], context), EXIT_OK);
+
+  assert.deepEqual(out, [
+    "Node.js version: ok",
+    "git on PATH: ok",
+    "tirion on PATH: ok",
+    "ANTHROPIC_API_KEY: ok",
+    "GITHUB_TOKEN: ok",
+    "SONARQUBE_TOKEN: ok",
+    "GitHub repository read: ok",
+    "SonarQube project read: ok",
+    "clean checkout: ok",
+  ]);
+  assert.deepEqual(err, []);
+  assert.deepEqual(
+    ready.requests.map((request) => request.method),
+    ["GET", "GET"],
+  );
+  // The target checkout, as an absolute path, was only asked about; no crew was hired.
+  assert.deepEqual(ready.git, [
+    `${dir} git rev-parse --is-inside-work-tree`,
+    `${dir} git --no-optional-locks status --porcelain`,
+  ]);
+  assert.deepEqual(setups, []);
+});
+
+test("doctor reports every check without a credential or a configuration, and exits with 1", async (t) => {
+  const ready = readyMachine();
+  const bare = setup(t, { env: {}, noConfig: true, context: ready.context });
+
+  assert.equal(await main(["doctor"], bare.context), EXIT_FAILED);
+
+  assert.deepEqual(bare.out, [
+    "Node.js version: ok",
+    "git on PATH: not found",
+    "tirion on PATH: not found",
+    "ANTHROPIC_API_KEY: not set",
+    "GITHUB_TOKEN: not set",
+    "SONARQUBE_TOKEN: not set",
+    "GitHub repository read: token not set",
+    "SonarQube project read: token not set",
+    "clean checkout: configuration not usable",
+  ]);
+  assert.equal(bare.err.length, 1);
+  assert.match(String(bare.err[0]), /nightshift\.config\.json does not exist/);
+  assert.deepEqual(ready.requests, []);
+  assert.deepEqual(ready.git, []);
+
+  // A configuration that is there but cannot be read as a file is one more failed check.
+  const folder = setup(t, { noConfig: true, context: ready.context });
+  mkdirSync(join(folder.dir, "nightshift.config.json"));
+  assert.equal(await main(["doctor"], folder.context), EXIT_FAILED);
+  assert.deepEqual(folder.err, ["nightshift.config.json cannot be read"]);
+  assert.equal(folder.out.length, 9);
+  assert.equal(folder.out[6], "GitHub repository read: configuration not usable");
+
+  // No flag follows the command.
+  assert.equal(await main(["doctor", JSON_FLAG], folder.context), EXIT_USAGE);
+});
+
 test("anything but one known command prints the usage", async (t) => {
   const { context, out, err } = setup(t);
 
@@ -486,7 +569,7 @@ test("anything but one known command prints the usage", async (t) => {
     assert.equal(await main([flag], context), EXIT_OK);
   }
   assert.deepEqual(out, [USAGE, USAGE, USAGE]);
-  for (const command of ["start", "status", "report", "scout"]) {
+  for (const command of ["start", "status", "report", "scout", "doctor"]) {
     assert.match(USAGE, new RegExp(`^ {2}${command} `, "m"));
   }
 });

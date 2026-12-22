@@ -21,6 +21,7 @@ import {
   STATE_DIR,
   statePaths,
 } from "./crew.ts";
+import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { Ledger } from "./ledger.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
@@ -57,6 +58,7 @@ export const USAGE = [
   `  status  current item, step, counts, last heartbeat (${JSON_FLAG}: as one JSON object)`,
   "  report  write the morning report now",
   "  scout   print the backlog and exit",
+  "  doctor  check the machine before a shift, changing nothing",
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -77,6 +79,8 @@ export interface CliContext {
   readonly createCrew?: (setup: CrewSetup) => Crew;
   /** Makes the runner of git and npm in a directory. @default an Omega sandbox rooted there */
   readonly commandRunner?: (root: string) => RunCommand;
+  /** What `doctor` reads of the machine. @default this machine */
+  readonly machine?: Partial<Machine>;
   readonly sleep?: StoppableSleep;
   readonly timers?: IntervalTimers;
 }
@@ -281,6 +285,33 @@ async function scout(ctx: CliContext): Promise<number> {
   return backlog.failures.length === 0 ? EXIT_OK : EXIT_FAILED;
 }
 
+/** The configuration, or undefined with the reason on standard error when it cannot be used. */
+function usableConfig(ctx: CliContext): NightshiftConfig | undefined {
+  try {
+    return crewConfig(ctx);
+  } catch (error) {
+    const unreadable = `${DEFAULT_CONFIG_PATH} cannot be read`;
+    ctx.err(error instanceof ConfigError ? error.message : unreadable);
+    return undefined;
+  }
+}
+
+/**
+ * `doctor`: checks the machine before a shift and prints one line per check. It only reads, and
+ * a missing credential or an unusable configuration is a failed check, not a reason to stop.
+ */
+async function doctor(ctx: CliContext): Promise<number> {
+  const report = await runDoctor({
+    ...localMachine(),
+    ...ctx.machine,
+    env: ctx.env,
+    config: usableConfig(ctx),
+    runner: (root) => runnerFor(ctx, root),
+  });
+  for (const line of report.lines) ctx.out(line);
+  return report.exitCode;
+}
+
 /** A command and the flags that may follow its name. */
 interface Command {
   readonly run: (ctx: CliContext, flags: readonly string[]) => number | Promise<number>;
@@ -292,6 +323,7 @@ const COMMANDS = new Map<string, Command>([
   ["status", { run: status, flags: [JSON_FLAG] }],
   ["report", { run: report }],
   ["scout", { run: scout }],
+  ["doctor", { run: doctor }],
 ]);
 
 const HELP = ["help", "--help", "-h"];
