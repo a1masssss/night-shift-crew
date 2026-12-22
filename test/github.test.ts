@@ -241,6 +241,40 @@ test("closing, labelling and commenting go to the pull request as an issue", asy
   );
 });
 
+test("the open issues of a label are listed without the pull requests", async () => {
+  const { github, requests } = client({
+    "/issues?": {
+      json: [
+        {
+          number: 12,
+          title: "Handle the empty list",
+          body: "It crashes.",
+          html_url: "https://github.com/acme/app/issues/12",
+          labels: [{ name: "night-shift" }, "bug"],
+        },
+        { number: 13, title: "A pull request", pull_request: { url: "x" } },
+        { number: 14, title: "No text", body: null },
+        { title: "No number" },
+      ],
+    },
+  });
+
+  assert.deepEqual(await github.issues("night-shift"), [
+    {
+      number: 12,
+      title: "Handle the empty list",
+      body: "It crashes.",
+      url: "https://github.com/acme/app/issues/12",
+      labels: ["night-shift", "bug"],
+    },
+    { number: 14, title: "No text", body: "", url: "", labels: [] },
+  ]);
+  assert.equal(
+    requests[0]?.url,
+    `${REPO}/issues?labels=night-shift&state=open&sort=created&direction=asc&per_page=100`,
+  );
+});
+
 test("an item made from a GitHub issue knows its issue number", () => {
   const item = { source: GITHUB_ISSUES_SOURCE, title: "t", detail: "", priority: 1 };
 

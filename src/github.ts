@@ -8,6 +8,7 @@ import {
   type Sleep,
 } from "./http.ts";
 import type { BacklogItem } from "./item.ts";
+import { isRecord } from "./jsonl.ts";
 
 export const GITHUB_API_URL = "https://api.github.com";
 
@@ -42,6 +43,17 @@ export interface MergeOutcome {
   readonly merged: boolean;
   /** GitHub's answer, the reason when the pull request was not merged. */
   readonly message: string;
+}
+
+/** An open issue of the repository. */
+export interface Issue {
+  readonly number: number;
+  readonly title: string;
+  /** The issue's text, "" when it has none. */
+  readonly body: string;
+  /** The page of the issue. */
+  readonly url: string;
+  readonly labels: readonly string[];
 }
 
 export interface NewPullRequest {
@@ -80,6 +92,21 @@ function pullRequestOf(value: unknown): PullRequest {
     merged: pr.merged === true || typeof pr.merged_at === "string",
     branch: asString(head.ref),
     headSha: asString(head.sha),
+  };
+}
+
+/** A label is an object with a name, or in old answers the name itself. */
+function labelOf(value: unknown): string {
+  return asString(isRecord(value) ? value.name : value);
+}
+
+function issueOf(issue: Record<string, unknown>): Issue {
+  return {
+    number: Number(issue.number),
+    title: asString(issue.title),
+    body: asString(issue.body),
+    url: asString(issue.html_url),
+    labels: (Array.isArray(issue.labels) ? issue.labels : []).map(labelOf),
   };
 }
 
@@ -196,6 +223,23 @@ export class GitHubClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * The open issues that carry a label, oldest first, the first hundred. GitHub lists pull
+   * requests among the issues; those are left out.
+   */
+  async issues(label: string): Promise<Issue[]> {
+    const body = await this.#api.get(`${this.#repo}/issues`, {
+      labels: label,
+      state: "open",
+      sort: "created",
+      direction: "asc",
+      ...PAGE,
+    });
+    return asRecords(body)
+      .filter((issue) => issue.pull_request === undefined && typeof issue.number === "number")
+      .map(issueOf);
   }
 
   async closePullRequest(number: number): Promise<void> {
