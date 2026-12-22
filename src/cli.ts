@@ -1,0 +1,295 @@
+import { join, resolve } from "node:path";
+import { CheckpointStore } from "./checkpoint.ts";
+import {
+  ConfigError,
+  DEFAULT_CONFIG_PATH,
+  type Env,
+  loadConfig,
+  type NightshiftConfig,
+  readEnvSettings,
+  readSecrets,
+  type SecretName,
+  type Secrets,
+  type SourceName,
+} from "./config.ts";
+import {
+  type Crew,
+  type CrewSetup,
+  createCrew,
+  localCommandRunner,
+  RUNS_DIR,
+  STATE_DIR,
+  statePaths,
+} from "./crew.ts";
+import { githubRemote } from "./gatekeeper.ts";
+import { Ledger } from "./ledger.ts";
+import { createFilePublisher, DEFAULT_PUBLISH_REMOTE } from "./publish.ts";
+import { type IntervalTimers, readRunLog } from "./runlog.ts";
+import { finishRun, type OpenedRun, openRun, type RunState, RunStateStore } from "./runstate.ts";
+import { createScout } from "./scout/scout.ts";
+import { formatStatus, readStatus } from "./status.ts";
+import {
+  ActivityRunLog,
+  type SignalSource,
+  type StoppableSleep,
+  Supervisor,
+  type SupervisorResult,
+  stopOnSignals,
+} from "./supervisor.ts";
+import type { RunCommand } from "./worktree.ts";
+
+export const EXIT_OK = 0;
+export const EXIT_FAILED = 1;
+export const EXIT_USAGE = 2;
+/** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
+export const EXIT_CONFIG = 78;
+
+export const USAGE = [
+  "Usage: npm run nightshift -- <command>",
+  "",
+  "Commands:",
+  "  start   run the supervisor until the end time",
+  "  status  current item, step, counts, last heartbeat",
+  "  report  write the morning report now",
+  "  scout   print the backlog and exit",
+].join("\n");
+
+/** Writes the morning report of a run and returns the path of the file. */
+export type WriteReport = (run: RunState) => Promise<string>;
+
+/** What a command acts through: the process in production, fakes in tests. */
+export interface CliContext {
+  /** The crew's checkout: `nightshift.config.json`, `.nightshift/` and `runs/` are in it. */
+  readonly cwd: string;
+  readonly env: Env;
+  /** Prints one line to standard output. */
+  readonly out: (line: string) => void;
+  /** Prints one line to standard error. */
+  readonly err: (line: string) => void;
+  readonly now: () => Date;
+  /** Where SIGTERM and SIGINT arrive. */
+  readonly signals: SignalSource;
+  /** Ends the process at once: what a second stop signal does. */
+  readonly exit: (code: number) => void;
+  /** @default the crew on the real services */
+  readonly createCrew?: (setup: CrewSetup) => Crew;
+  /** Makes the runner of git and npm in a directory. @default an Omega sandbox rooted there */
+  readonly commandRunner?: (root: string) => RunCommand;
+  /** The Reporter. Without it a run ends without a report and `report` says so. */
+  readonly report?: WriteReport;
+  readonly sleep?: StoppableSleep;
+  readonly timers?: IntervalTimers;
+}
+
+function stateDirOf(ctx: CliContext): string {
+  return join(ctx.cwd, STATE_DIR);
+}
+
+/** The configuration, with the target checkout as an absolute path. */
+function crewConfig(ctx: CliContext): NightshiftConfig {
+  const config = loadConfig(join(ctx.cwd, DEFAULT_CONFIG_PATH));
+  return { ...config, target: { ...config.target, path: resolve(ctx.cwd, config.target.path) } };
+}
+
+function runnerFor(ctx: CliContext, root: string): RunCommand {
+  return (ctx.commandRunner ?? localCommandRunner)(root);
+}
+
+interface Shift {
+  readonly config: NightshiftConfig;
+  readonly secrets: Secrets;
+  readonly opened: OpenedRun;
+  readonly stop: AbortSignal;
+}
+
+/**
+ * Commits and pushes the run log from the crew's checkout. When that checkout is the target
+ * repository itself, the push goes to its HTTPS URL with the token, like the pushes of the
+ * Gatekeeper; otherwise to the checkout's own `origin`.
+ */
+function logPublisher(ctx: CliContext, shift: Shift, path: string, runId: string) {
+  const { config, secrets } = shift;
+  const ownRepo = resolve(ctx.cwd) === config.target.path;
+  const publish = createFilePublisher({
+    repoPath: ctx.cwd,
+    run: runnerFor(ctx, ctx.cwd),
+    remote: ownRepo ? githubRemote(config.target.repo) : DEFAULT_PUBLISH_REMOTE,
+    token: secrets.githubToken,
+  });
+  return () => publish(path, `Log night shift run ${runId}`);
+}
+
+/** One process's work on a run: the crew, the run log and the supervisor loop. */
+async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult> {
+  const { config, secrets, opened } = shift;
+  const { runId, endAt } = opened.state;
+  const log = new ActivityRunLog({ dir: join(ctx.cwd, RUNS_DIR), runId, now: ctx.now });
+  const crew = (ctx.createCrew ?? createCrew)({
+    config,
+    secrets,
+    settings: readEnvSettings(ctx.env),
+    env: ctx.env,
+    stateDir: stateDirOf(ctx),
+    log: (event, fields) => void log.append(event, fields),
+    now: ctx.now,
+  });
+  const { report } = ctx;
+  try {
+    ctx.out(`Run ${runId} ${opened.resumed ? "resumed" : "started"}; it ends at ${endAt}.`);
+    return await new Supervisor({
+      log,
+      ledger: crew.ledger,
+      checkpoints: crew.checkpoints,
+      scout: crew.scout,
+      runItem: crew.runItem,
+      endAt: new Date(endAt),
+      resumed: opened.resumed,
+      idleSleepMs: config.limits.idleSleepSeconds * 1000,
+      stop: shift.stop,
+      heartbeatDetail: () => log.activity.detail(),
+      publish: logPublisher(ctx, shift, log.path, runId),
+      ...(report ? { report: async () => void (await report(opened.state)) } : {}),
+      now: ctx.now,
+      ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
+      ...(ctx.timers ? { timers: ctx.timers } : {}),
+    }).run();
+  } finally {
+    crew.dispose();
+  }
+}
+
+/**
+ * `start`: runs the supervisor until the end time. A run an earlier process left unfinished is
+ * carried on. When its end time has already passed it is only closed (report, `run.finished`,
+ * log pushed) and a new run starts in the same process.
+ */
+async function start(ctx: CliContext): Promise<number> {
+  const config = crewConfig(ctx);
+  const secrets = readSecrets(ctx.env);
+  const store = new RunStateStore(statePaths(stateDirOf(ctx)).run);
+  const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
+  try {
+    for (;;) {
+      const opened = openRun(store, config.endTime, ctx.now());
+      const overdue = Date.parse(opened.state.endAt) <= ctx.now().getTime();
+      const result = await runShift(ctx, { config, secrets, opened, stop: stop.signal });
+      if (result.status === "stopped") {
+        ctx.out(`Run ${opened.state.runId} stopped; the next start carries on with it.`);
+        return EXIT_OK;
+      }
+      finishRun(store, opened.state, ctx.now());
+      ctx.out(`Run ${opened.state.runId} finished; items done in this process: ${result.items}.`);
+      if (!overdue) return EXIT_OK;
+    }
+  } finally {
+    stop.dispose();
+  }
+}
+
+/** `status`: reads what is on disk; it needs no credential and no running supervisor. */
+function status(ctx: CliContext): number {
+  const paths = statePaths(stateDirOf(ctx));
+  const run = new RunStateStore(paths.run).load();
+  const now = ctx.now();
+  const current = readStatus({
+    run,
+    entries: run ? readRunLog(join(ctx.cwd, RUNS_DIR, `${run.runId}.jsonl`)) : [],
+    ledger: new Ledger({ path: paths.ledger }).entries(),
+    inFlight: new CheckpointStore({ dir: paths.checkpoints }).items(),
+    now,
+  });
+  ctx.out(formatStatus(current, now));
+  return EXIT_OK;
+}
+
+/** `report`: writes the morning report of the run on disk now. */
+async function report(ctx: CliContext): Promise<number> {
+  const run = new RunStateStore(statePaths(stateDirOf(ctx)).run).load();
+  if (!run) {
+    ctx.err("No run yet: there is nothing to report.");
+    return EXIT_FAILED;
+  }
+  if (!ctx.report) {
+    ctx.err("The Reporter is not built yet: it is step 6 of the build order in docs/SPEC.md.");
+    return EXIT_FAILED;
+  }
+  ctx.out(`Wrote ${await ctx.report(run)}`);
+  return EXIT_OK;
+}
+
+/** The credential a source reads with; the other sources need none. */
+const SOURCE_SECRETS: Partial<Record<SourceName, SecretName>> = {
+  sonar: "sonarqubeToken",
+  "github-issues": "githubToken",
+};
+
+/** `scout`: prints the backlog, the most urgent item first, and says which items are done. */
+async function scout(ctx: CliContext): Promise<number> {
+  const config = crewConfig(ctx);
+  const needed = config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []);
+  // Only the credentials of the enabled sources are asked for.
+  const found: Partial<Secrets> = readSecrets(ctx.env, needed);
+  const secrets = {
+    githubToken: found.githubToken ?? "",
+    sonarqubeToken: found.sonarqubeToken ?? "",
+  };
+  const run = runnerFor(ctx, config.target.path);
+  const backlog = await createScout({ config, secrets, run }).backlog();
+  const ledger = new Ledger({ path: statePaths(stateDirOf(ctx)).ledger });
+  for (const item of backlog.items) {
+    const done = ledger.get(item.id);
+    const mark = done ? ` [${done.outcome}]` : "";
+    ctx.out(`${item.priority}  ${item.source}  ${item.id}  ${item.title}${mark}`);
+  }
+  const pending = backlog.items.filter((item) => !ledger.has(item.id)).length;
+  ctx.out(`${backlog.items.length} items in the backlog, ${pending} not in the ledger.`);
+  for (const failure of backlog.failures) {
+    ctx.err(`The ${failure.source} source failed: ${failure.error}`);
+  }
+  return backlog.failures.length === 0 ? EXIT_OK : EXIT_FAILED;
+}
+
+const COMMANDS = new Map<string, (ctx: CliContext) => number | Promise<number>>([
+  ["start", start],
+  ["status", status],
+  ["report", report],
+  ["scout", scout],
+]);
+
+const HELP = ["help", "--help", "-h"];
+
+/** Runs one `nightshift` command and returns the exit code of the process. */
+export async function main(argv: readonly string[], ctx: CliContext): Promise<number> {
+  const [command = "", ...rest] = argv;
+  const handler = COMMANDS.get(command);
+  if (!handler || rest.length > 0) {
+    const help = HELP.includes(command) && rest.length === 0;
+    (help ? ctx.out : ctx.err)(USAGE);
+    return help ? EXIT_OK : EXIT_USAGE;
+  }
+  try {
+    return await handler(ctx);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      ctx.err(error.message);
+      return EXIT_CONFIG;
+    }
+    const text = error instanceof Error ? error.message : String(error);
+    ctx.err(`nightshift ${command} failed: ${text}`);
+    return EXIT_FAILED;
+  }
+}
+
+if (import.meta.main) {
+  const code = await main(process.argv.slice(2), {
+    cwd: process.cwd(),
+    env: process.env,
+    out: (line) => void process.stdout.write(`${line}\n`),
+    err: (line) => void process.stderr.write(`${line}\n`),
+    now: () => new Date(),
+    signals: process,
+    exit: (status) => process.exit(status),
+  });
+  // Not left to the event loop: nothing a library keeps open may hold a finished shift up.
+  process.exit(code);
+}

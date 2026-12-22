@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "pretest": "node -e \"fs.mkdirSync('coverage', { recursive: true })\"",
     "test": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"test/**/*.test.ts\"",
-    "check": "npm run lint && npm run typecheck && npm run test"
+    "check": "npm run lint && npm run typecheck && npm run test",
+    "nightshift": "node src/cli.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.9.0",
