@@ -136,7 +136,7 @@ test("every source can be scanned in one run, and each scan starts anew", async 
   assert.deepEqual(second, first);
   assert.deepEqual(
     sources.map(({ scans }) => scans.count),
-    [2, 2, 2, 2, 2],
+    SOURCE_NAMES.map(() => 2),
   );
 });
 
@@ -180,7 +180,7 @@ const CONFIG = parseConfig({
 
 const SECRETS = { githubToken: "github-credential", sonarqubeToken: "sonar-credential" };
 
-/** The target repository as the five sources see it: two APIs, two programs and a report. */
+/** The target repository as the six sources see it: two APIs, two programs and a report. */
 function fakeTarget() {
   const { fetch, requests } = fakeFetch({
     "/api/issues/search": {
@@ -203,6 +203,27 @@ function fakeTarget() {
     "/repos/acme/app/issues?": {
       json: [{ number: 7, title: "Handle the empty list", body: "It crashes.", html_url: "u" }],
     },
+    "/repos/acme/app/actions/runs?": {
+      json: {
+        workflow_runs: [
+          {
+            id: 31,
+            workflow_id: 5,
+            name: "CI",
+            status: "completed",
+            conclusion: "failure",
+            head_sha: "abc123",
+            created_at: "2026-12-22T21:00:00Z",
+            html_url: "r",
+          },
+        ],
+      },
+    },
+    "/repos/acme/app/actions/runs/31/jobs": {
+      json: { jobs: [{ name: "test", conclusion: "failure" }] },
+    },
+    // The repository itself: after the routes under it, which this one would answer too.
+    "/repos/acme/app": { json: { default_branch: "main" } },
   });
   const commands: string[] = [];
   const outputs: Record<string, string> = {
@@ -231,18 +252,26 @@ test("the scout of a configuration scans every enabled source", async () => {
     [
       [1, "sonar", "Remove this unused variable. (src/list.ts)"],
       [1, "github-issues", "Handle the empty list"],
+      [1, "github-ci", "Fix the failed CI run on main"],
       [3, "coverage", "Cover src/list.ts with tests (33.3% of its lines are run)"],
       [3, "todo", "FIXME in src/list.ts: off by one"],
       [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
     ],
   );
-  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 5);
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 6);
+  assert.match(
+    String(backlog.items.find((found) => found.id === "github-ci-5-abc123")?.detail),
+    /Failed jobs: test$/,
+  );
   assert.deepEqual(
     requests.map((request) => [request.url.split("?")[0], request.headers.Authorization]),
     [
       ["https://sonarcloud.io/api/issues/search", "Bearer sonar-credential"],
       ["https://sonarcloud.io/api/hotspots/search", "Bearer sonar-credential"],
       ["https://api.github.com/repos/acme/app/issues", "Bearer github-credential"],
+      ["https://api.github.com/repos/acme/app", "Bearer github-credential"],
+      ["https://api.github.com/repos/acme/app/actions/runs", "Bearer github-credential"],
+      ["https://api.github.com/repos/acme/app/actions/runs/31/jobs", "Bearer github-credential"],
     ],
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);

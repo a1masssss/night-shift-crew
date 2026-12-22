@@ -59,6 +59,12 @@ test("keeps every explicit setting", () => {
   assert.deepEqual(config.sources, ["sonar", "todo"]);
 });
 
+test("the failed CI runs are a source, on unless the sources say otherwise", () => {
+  assert.ok(parseConfig(minimal).sources.includes("github-ci"));
+  assert.deepEqual(parseConfig({ ...minimal, sources: ["github-ci"] }).sources, ["github-ci"]);
+  assert.deepEqual(problemsOf({ ...minimal, sources: ["github-ci", "github-issues"] }), []);
+});
+
 test("the defaults set Omega's limits explicitly", () => {
   assert.equal(DEFAULT_LIMITS.reviseRounds, 3);
   assert.equal(DEFAULT_LIMITS.tirionTimeoutMinutes, 30);
@@ -85,7 +91,7 @@ test("reports every problem at once", () => {
     "limits.reviseRounds must be a positive integer",
     "limits.gatePollSeconds must be a positive integer",
     "limits.maxSupersteps must be a positive integer",
-    'sources: "jira" is not one of sonar, github-issues, coverage, todo, dependencies',
+    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, dependencies',
   ]);
 });
 

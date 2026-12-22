@@ -275,6 +275,94 @@ test("the open issues of a label are listed without the pull requests", async ()
   );
 });
 
+test("the default branch is read from the repository", async () => {
+  const { github, requests } = client({ "GET ": { json: { default_branch: "trunk" } } });
+  const odd = client({ "GET ": { json: { name: "app" } } });
+
+  assert.equal(await github.defaultBranch(), "trunk");
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [REPO],
+  );
+  await assert.rejects(odd.github.defaultBranch(), /GitHub answered without a default branch/);
+});
+
+test("the workflow runs of a branch are listed, without what is not a run", async () => {
+  const { github, requests } = client({
+    "/actions/runs?": {
+      json: {
+        total_count: 5,
+        workflow_runs: [
+          {
+            id: 31,
+            workflow_id: 5,
+            name: "CI",
+            status: "completed",
+            conclusion: "failure",
+            head_sha: "abc123",
+            created_at: "2026-12-22T21:00:00Z",
+            html_url: "https://github.com/acme/app/actions/runs/31",
+            run_attempt: 2,
+          },
+          { id: 32, workflow_id: 6, head_sha: "def456", status: "queued", conclusion: null },
+          { workflow_id: 6, head_sha: "def456" },
+          { id: 33, head_sha: "def456" },
+          { id: 34, workflow_id: 6 },
+        ],
+      },
+    },
+  });
+  const empty = client({ "/actions/runs?": { json: {} } });
+
+  assert.deepEqual(await github.workflowRuns("release/1.x"), [
+    {
+      id: 31,
+      workflowId: 5,
+      workflow: "CI",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "abc123",
+      createdAt: "2026-12-22T21:00:00Z",
+      url: "https://github.com/acme/app/actions/runs/31",
+    },
+    {
+      id: 32,
+      workflowId: 6,
+      workflow: "",
+      status: "queued",
+      conclusion: "",
+      headSha: "def456",
+      createdAt: "",
+      url: "",
+    },
+  ]);
+  assert.equal(requests[0]?.url, `${REPO}/actions/runs?branch=release%2F1.x&per_page=100`);
+  assert.deepEqual(await empty.github.workflowRuns("main"), []);
+});
+
+test("the jobs of a workflow run are listed with how they ended", async () => {
+  const { github, requests } = client({
+    "/actions/runs/31/jobs": {
+      json: {
+        jobs: [
+          { id: 1, name: "lint", status: "completed", conclusion: "success" },
+          { id: 2, name: "test (22)", status: "completed", conclusion: "failure" },
+          { id: 3, name: "deploy", status: "queued", conclusion: null },
+        ],
+      },
+    },
+    "/actions/runs/32/jobs": { status: 404, json: { message: "Not Found" } },
+  });
+
+  assert.deepEqual(await github.workflowJobs(31), [
+    { name: "lint", conclusion: "success" },
+    { name: "test (22)", conclusion: "failure" },
+    { name: "deploy", conclusion: "" },
+  ]);
+  assert.equal(requests[0]?.url, `${REPO}/actions/runs/31/jobs?per_page=100`);
+  await assert.rejects(github.workflowJobs(32), /actions\/runs\/32\/jobs failed: 404 Not Found/);
+});
+
 test("an issue is opened with its labels, and its text can be replaced", async () => {
   const answer = {
     number: 31,

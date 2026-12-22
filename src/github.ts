@@ -56,6 +56,31 @@ export interface Issue {
   readonly labels: readonly string[];
 }
 
+/** One run of a GitHub Actions workflow. */
+export interface WorkflowRun {
+  readonly id: number;
+  readonly workflowId: number;
+  /** The name of the workflow, "" when GitHub sent none. */
+  readonly workflow: string;
+  /** GitHub's own word for where the run is, such as `completed` or `in_progress`. */
+  readonly status: string;
+  /** GitHub's own word for how the run ended, such as `failure`; "" until it has. */
+  readonly conclusion: string;
+  /** The commit the run was of. */
+  readonly headSha: string;
+  /** When the run was created, as ISO 8601. */
+  readonly createdAt: string;
+  /** The page of the run. */
+  readonly url: string;
+}
+
+/** One job of a workflow run. */
+export interface WorkflowJob {
+  readonly name: string;
+  /** GitHub's own word for how the job ended, such as `failure`; "" until it has. */
+  readonly conclusion: string;
+}
+
 export interface NewIssue {
   readonly title: string;
   readonly body: string;
@@ -124,6 +149,32 @@ function issueOf(issue: Record<string, unknown>): Issue {
     url: asString(issue.html_url),
     labels: (Array.isArray(issue.labels) ? issue.labels : []).map(labelOf),
   };
+}
+
+/** A run can be told apart and keyed only with its id, its workflow and its commit. */
+function isWorkflowRun(run: Record<string, unknown>): boolean {
+  return (
+    typeof run.id === "number" &&
+    typeof run.workflow_id === "number" &&
+    asString(run.head_sha) !== ""
+  );
+}
+
+function workflowRunOf(run: Record<string, unknown>): WorkflowRun {
+  return {
+    id: Number(run.id),
+    workflowId: Number(run.workflow_id),
+    workflow: asString(run.name),
+    status: asString(run.status),
+    conclusion: asString(run.conclusion),
+    headSha: asString(run.head_sha),
+    createdAt: asString(run.created_at),
+    url: asString(run.html_url),
+  };
+}
+
+function workflowJobOf(job: Record<string, unknown>): WorkflowJob {
+  return { name: asString(job.name), conclusion: asString(job.conclusion) };
 }
 
 function urlOf(value: unknown): { url?: string } {
@@ -251,6 +302,25 @@ export class GitHubClient {
     return asRecords(body)
       .filter((issue) => issue.pull_request === undefined && typeof issue.number === "number")
       .map(issueOf);
+  }
+
+  /** The branch the repository's work is merged into, such as `main`. */
+  async defaultBranch(): Promise<string> {
+    const branch = asString(asRecord(await this.#api.get(this.#repo)).default_branch);
+    if (branch === "") throw new Error("GitHub answered without a default branch");
+    return branch;
+  }
+
+  /** The GitHub Actions workflow runs of a branch, the newest first, the first hundred. */
+  async workflowRuns(branch: string): Promise<WorkflowRun[]> {
+    const body = await this.#api.get(`${this.#repo}/actions/runs`, { branch, ...PAGE });
+    return asRecords(asRecord(body).workflow_runs).filter(isWorkflowRun).map(workflowRunOf);
+  }
+
+  /** The jobs of the latest attempt of a workflow run, the first hundred. */
+  async workflowJobs(runId: number): Promise<WorkflowJob[]> {
+    const body = await this.#api.get(`${this.#repo}/actions/runs/${runId}/jobs`, PAGE);
+    return asRecords(asRecord(body).jobs).map(workflowJobOf);
   }
 
   /** Opens an issue. A label the repository does not have yet is created with it. */

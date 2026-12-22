@@ -18,5 +18,5 @@
     "maxSupersteps": 128,
     "idleSleepSeconds": 300
   },
-  "sources": ["sonar", "github-issues", "coverage", "todo", "dependencies"]
+  "sources": ["sonar", "github-issues", "github-ci", "coverage", "todo", "dependencies"]
 }

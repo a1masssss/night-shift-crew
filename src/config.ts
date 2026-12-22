@@ -8,7 +8,14 @@ export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
 export const DEFAULT_OMEGA_MODEL = "anthropic:claude-sonnet-5-5";
 
 /** The work sources Scout can collect from. */
-export const SOURCE_NAMES = ["sonar", "github-issues", "coverage", "todo", "dependencies"] as const;
+export const SOURCE_NAMES = [
+  "sonar",
+  "github-issues",
+  "github-ci",
+  "coverage",
+  "todo",
+  "dependencies",
+] as const;
 
 export type SourceName = (typeof SOURCE_NAMES)[number];
 
