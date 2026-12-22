@@ -69,6 +69,20 @@ export interface TaskDeps {
 /** Why an item went back to the Coder. */
 export type ReviseCause = "tirion" | "check" | "gate";
 
+/** What an item that needed a revision taught the crew, for its memory. */
+export interface Learned {
+  readonly item: BacklogItem;
+  readonly outcome: LedgerOutcome;
+  /** Revise rounds used. */
+  readonly rounds: number;
+  /** What sent the item back to the Coder last. */
+  readonly cause: ReviseCause;
+  /** What that step reported. */
+  readonly feedback: string;
+  /** The Coder's own words on its last run. */
+  readonly summary: string;
+}
+
 const TEXT_CHARS = 4000;
 
 /** The end of a text: what a log or a tool output says last is what matters. */
@@ -236,7 +250,8 @@ function reviseReason(input: JsonObject): { cause: ReviseCause; feedback: string
   return { cause: "gate", feedback: text(gate?.findings) || text(gate?.summary) };
 }
 
-const CAUSE_TEXT: Record<ReviseCause, string> = {
+/** Each cause in a few words, for a reason and a lesson. */
+export const CAUSE_TEXT: Record<ReviseCause, string> = {
   tirion: "Tirion failed",
   check: "npm run check failed",
   gate: "the quality gate did not pass",

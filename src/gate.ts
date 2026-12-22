@@ -78,10 +78,13 @@ export function gateSummary(reading: GateReading): string {
     .join("; ");
 }
 
+/** How every line on a gate that gave no verdict in time starts. */
+export const NO_VERDICT = "No verdict after";
+
 /** One line on a gate that gave no verdict in time. */
 export function timeoutSummary(reading: GateReading, timeoutMs: number): string {
   const minutes = Math.round(timeoutMs / 60_000);
-  return `No verdict after ${plural(minutes, "minute")}: still waiting for ${waitingFor(reading)}`;
+  return `${NO_VERDICT} ${plural(minutes, "minute")}: still waiting for ${waitingFor(reading)}`;
 }
 
 /** What SonarQube holds against a pull request. */
