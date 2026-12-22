@@ -23,11 +23,13 @@ import {
 } from "./crew.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { Ledger } from "./ledger.ts";
-import { createFilePublisher, DEFAULT_PUBLISH_REMOTE } from "./publish.ts";
+import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
+import { REPORTS_DIR } from "./reporter.ts";
 import { type IntervalTimers, readRunLog } from "./runlog.ts";
-import { finishRun, type OpenedRun, openRun, type RunState, RunStateStore } from "./runstate.ts";
+import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
 import { createScout } from "./scout/scout.ts";
 import { formatStatus, readStatus } from "./status.ts";
+import type { StepLog } from "./steps.ts";
 import {
   ActivityRunLog,
   type SignalSource,
@@ -54,9 +56,6 @@ export const USAGE = [
   "  scout   print the backlog and exit",
 ].join("\n");
 
-/** Writes the morning report of a run and returns the path of the file. */
-export type WriteReport = (run: RunState) => Promise<string>;
-
 /** What a command acts through: the process in production, fakes in tests. */
 export interface CliContext {
   /** The crew's checkout: `nightshift.config.json`, `.nightshift/` and `runs/` are in it. */
@@ -75,8 +74,6 @@ export interface CliContext {
   readonly createCrew?: (setup: CrewSetup) => Crew;
   /** Makes the runner of git and npm in a directory. @default an Omega sandbox rooted there */
   readonly commandRunner?: (root: string) => RunCommand;
-  /** The Reporter. Without it a run ends without a report and `report` says so. */
-  readonly report?: WriteReport;
   readonly sleep?: StoppableSleep;
   readonly timers?: IntervalTimers;
 }
@@ -95,45 +92,68 @@ function runnerFor(ctx: CliContext, root: string): RunCommand {
   return (ctx.commandRunner ?? localCommandRunner)(root);
 }
 
-interface Shift {
+/** What the crew of a command works with: the configuration and the credentials. */
+interface Staff {
   readonly config: NightshiftConfig;
   readonly secrets: Secrets;
+}
+
+interface Shift extends Staff {
   readonly opened: OpenedRun;
   readonly stop: AbortSignal;
 }
 
+/** One publication at a time: two git commands in one checkout trip over its index lock. */
+function oneAtATime(publish: PublishFile): PublishFile {
+  let last: Promise<unknown> = Promise.resolve();
+  return (path, message) => {
+    const next = last.then(() => publish(path, message));
+    last = next.catch(() => {});
+    return next;
+  };
+}
+
 /**
- * Commits and pushes the run log from the crew's checkout. When that checkout is the target
- * repository itself, the push goes to its HTTPS URL with the token, like the pushes of the
- * Gatekeeper; otherwise to the checkout's own `origin`.
+ * Commits and pushes a file, the run log or the morning report, from the crew's checkout. When
+ * that checkout is the target repository itself, the push goes to its HTTPS URL with the token,
+ * like the pushes of the Gatekeeper; otherwise to the checkout's own `origin`.
  */
-function logPublisher(ctx: CliContext, shift: Shift, path: string, runId: string) {
-  const { config, secrets } = shift;
+function filePublisher(ctx: CliContext, staff: Staff): PublishFile {
+  const { config, secrets } = staff;
   const ownRepo = resolve(ctx.cwd) === config.target.path;
-  const publish = createFilePublisher({
-    repoPath: ctx.cwd,
-    run: runnerFor(ctx, ctx.cwd),
-    remote: ownRepo ? githubRemote(config.target.repo) : DEFAULT_PUBLISH_REMOTE,
-    token: secrets.githubToken,
+  return oneAtATime(
+    createFilePublisher({
+      repoPath: ctx.cwd,
+      run: runnerFor(ctx, ctx.cwd),
+      remote: ownRepo ? githubRemote(config.target.repo) : DEFAULT_PUBLISH_REMOTE,
+      token: secrets.githubToken,
+    }),
+  );
+}
+
+/** The crew of the checkout, writing its run log events through `log`. */
+function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: StepLog): Crew {
+  return (ctx.createCrew ?? createCrew)({
+    config: staff.config,
+    secrets: staff.secrets,
+    settings: readEnvSettings(ctx.env),
+    env: ctx.env,
+    stateDir: stateDirOf(ctx),
+    runsDir: join(ctx.cwd, RUNS_DIR),
+    reportsDir: join(ctx.cwd, REPORTS_DIR),
+    publish,
+    log,
+    now: ctx.now,
   });
-  return () => publish(path, `Log night shift run ${runId}`);
 }
 
 /** One process's work on a run: the crew, the run log and the supervisor loop. */
 async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult> {
-  const { config, secrets, opened } = shift;
+  const { config, opened } = shift;
   const { runId, endAt } = opened.state;
   const log = new ActivityRunLog({ dir: join(ctx.cwd, RUNS_DIR), runId, now: ctx.now });
-  const crew = (ctx.createCrew ?? createCrew)({
-    config,
-    secrets,
-    settings: readEnvSettings(ctx.env),
-    env: ctx.env,
-    stateDir: stateDirOf(ctx),
-    log: (event, fields) => void log.append(event, fields),
-    now: ctx.now,
-  });
-  const { report } = ctx;
+  const publish = filePublisher(ctx, shift);
+  const crew = hireCrew(ctx, shift, publish, (event, fields) => void log.append(event, fields));
   try {
     ctx.out(`Run ${runId} ${opened.resumed ? "resumed" : "started"}; it ends at ${endAt}.`);
     return await new Supervisor({
@@ -147,8 +167,9 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       idleSleepMs: config.limits.idleSleepSeconds * 1000,
       stop: shift.stop,
       heartbeatDetail: () => log.activity.detail(),
-      publish: logPublisher(ctx, shift, log.path, runId),
-      ...(report ? { report: async () => void (await report(opened.state)) } : {}),
+      started: () => crew.reporter.baseline(opened.state),
+      publish: () => publish(log.path, `Log night shift run ${runId}`),
+      report: async () => void (await crew.reporter.write(opened.state)),
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),
@@ -202,19 +223,24 @@ function status(ctx: CliContext): number {
   return EXIT_OK;
 }
 
-/** `report`: writes the morning report of the run on disk now. */
+/**
+ * `report`: writes the morning report of the run on disk now, finished or not, and commits and
+ * pushes it. The run log belongs to the supervisor: a report asked for by hand logs nothing.
+ */
 async function report(ctx: CliContext): Promise<number> {
   const run = new RunStateStore(statePaths(stateDirOf(ctx)).run).load();
   if (!run) {
     ctx.err("No run yet: there is nothing to report.");
     return EXIT_FAILED;
   }
-  if (!ctx.report) {
-    ctx.err("The Reporter is not built yet: it is step 6 of the build order in docs/SPEC.md.");
-    return EXIT_FAILED;
+  const staff = { config: crewConfig(ctx), secrets: readSecrets(ctx.env) };
+  const crew = hireCrew(ctx, staff, filePublisher(ctx, staff), () => {});
+  try {
+    ctx.out(`Wrote ${await crew.reporter.write(run)}`);
+    return EXIT_OK;
+  } finally {
+    crew.dispose();
   }
-  ctx.out(`Wrote ${await ctx.report(run)}`);
-  return EXIT_OK;
 }
 
 /** The credential a source reads with; the other sources need none. */

@@ -9,12 +9,17 @@ import {
   gitCredentialEnv,
   githubRemote,
 } from "./gatekeeper.ts";
+import { GitHubClient } from "./github.ts";
 import type { Fetch, Sleep } from "./http.ts";
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
+import type { PublishFile } from "./publish.ts";
+import { Reporter } from "./reporter.ts";
 import { createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
 import { PLANNER_AGENT_ID, plannerAgent } from "./roles/planner.ts";
+import { createNarrator, reporterAgent } from "./roles/reporter.ts";
 import { createScout } from "./scout/scout.ts";
+import { SonarClient } from "./sonar.ts";
 import type { StepLog, TaskDeps } from "./steps.ts";
 import type { BacklogSource, RunItem } from "./supervisor.ts";
 import { type Coder, createTirionSandbox, createTirionSupervisor, TirionWorker } from "./tirion.ts";
@@ -66,6 +71,9 @@ const FETCH_TIMEOUT_MS = 5 * 60_000;
 /** How long the Gatekeeper agent may take over one review note. */
 export const REVIEW_TIMEOUT_MS = 5 * 60_000;
 
+/** How long the Reporter agent may take over its part of the morning report. */
+export const REPORT_TIMEOUT_MS = 5 * 60_000;
+
 /**
  * The `git fetch` that brings the checkout's `origin/main` up to date. New branches start
  * there, so each item builds on the pull requests merged earlier in the night.
@@ -85,6 +93,12 @@ export interface CrewSetup {
   readonly env: Env;
   /** The crew's state directory, `.nightshift` in production. */
   readonly stateDir: string;
+  /** The directory of the run logs, `runs` in the crew's checkout. */
+  readonly runsDir: string;
+  /** The directory of the morning reports, `reports` in the crew's checkout. */
+  readonly reportsDir: string;
+  /** Commits and pushes the morning report. Without it the report stays local. */
+  readonly publish?: PublishFile;
   /** Writes the crew's run log events. */
   readonly log: StepLog;
   /** Runs git and npm in the target checkout. @default an Omega sandbox rooted there */
@@ -104,6 +118,8 @@ export interface Crew {
   readonly ledger: Ledger;
   readonly checkpoints: CheckpointStore;
   readonly runItem: RunItem;
+  /** Reads the quality as a shift starts and writes its morning report. */
+  readonly reporter: Pick<Reporter, "baseline" | "write">;
   /** Releases what the crew holds, such as the subagent supervisor. */
   dispose(): void;
 }
@@ -143,10 +159,45 @@ function http(setup: CrewSetup) {
   };
 }
 
+interface ReporterParts {
+  readonly ledger: Ledger;
+  readonly scout: BacklogSource;
+  readonly providers: readonly ModelProvider[];
+}
+
+/**
+ * The Reporter on the crew's ledger and Scout, SonarQube and the Reporter agent. It posts the
+ * report as a GitHub issue only when `REPORT_ISSUE=1`.
+ */
+function crewReporter(setup: CrewSetup, parts: ReporterParts): Reporter {
+  const { config, secrets, settings } = setup;
+  const github = new GitHubClient({
+    repo: config.target.repo,
+    token: secrets.githubToken,
+    ...http(setup),
+  });
+  return new Reporter({
+    dir: setup.reportsDir,
+    runsDir: setup.runsDir,
+    ledger: parts.ledger,
+    scout: parts.scout,
+    sonar: new SonarClient({ sonar: config.sonar, token: secrets.sonarqubeToken, ...http(setup) }),
+    narrator: createNarrator({
+      agent: reporterAgent(settings.model),
+      providers: parts.providers,
+      signal: () => AbortSignal.timeout(REPORT_TIMEOUT_MS),
+    }),
+    ...(setup.publish ? { publish: setup.publish } : {}),
+    ...(settings.reportIssue ? { github } : {}),
+    log: setup.log,
+    ...clock(setup),
+  });
+}
+
 /**
  * Builds the crew on the real services: the Scout, the Planner and Gatekeeper agents on the
  * configured model, Tirion as the Coder, git worktrees inside the target checkout, GitHub,
- * SonarQube and the memory of lessons the Planner recalls. Tests replace the outside world through the optional fields of the setup.
+ * SonarQube, the memory of lessons the Planner recalls and the Reporter. Tests replace the outside world through the optional fields of the setup.
  */
 export function createCrew(setup: CrewSetup): Crew {
   const { config, secrets, settings } = setup;
@@ -208,11 +259,13 @@ export function createCrew(setup: CrewSetup): Crew {
       drain,
     });
   };
+  const scout = createScout({ config, secrets, run, ...http(setup) });
   return {
-    scout: createScout({ config, secrets, run, ...http(setup) }),
+    scout,
     ledger,
     checkpoints,
     runItem,
+    reporter: crewReporter(setup, { ledger, scout, providers }),
     dispose: tirion.dispose,
   };
 }

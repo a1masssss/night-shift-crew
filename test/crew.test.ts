@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_OMEGA_MODEL, parseConfig } from "../src/config.ts";
@@ -11,6 +12,9 @@ import {
   statePaths,
 } from "../src/crew.ts";
 import { gitCredentialArgs } from "../src/gatekeeper.ts";
+import { CrewMemory } from "../src/memory.ts";
+import { REPORT_LABEL } from "../src/reporter.ts";
+import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import type { RunEvent } from "../src/runlog.ts";
 import type { CommandOptions } from "../src/worktree.ts";
 import { FakeWorld, ITEM } from "./fakes.ts";
@@ -77,15 +81,25 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
         pullRequests: [{ key: "7", status: { qualityGateStatus: "OK" }, commit: { sha: SHA } }],
       },
     },
+    "/api/issues/search": { json: { issues: [], paging: { total: 4 } } },
+    "/api/measures/component": {
+      json: { component: { measures: [{ metric: "coverage", value: "80.5" }] } },
+    },
+    "/app/issues?labels=": { json: [] },
+    "POST https://api.github.com/repos/acme/app/issues": { json: { number: 9 } },
   });
   const commands: { line: string; options: CommandOptions }[] = [];
   const events: RunEvent[] = [];
+  const published: string[] = [];
   const crew = createCrew({
     config: configFor(repo),
     secrets: SECRETS,
-    settings: { model: "fake", reportIssue: false },
+    settings: { model: "fake", reportIssue: true },
     env: {},
     stateDir,
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    publish: async (path, message) => void published.push(`${message}: ${path}`),
     log: (event) => void events.push(event),
     providers: [world.model],
     coder: world.coder,
@@ -128,7 +142,72 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   // The Scout of the same crew reads the same checkout.
   assert.deepEqual(await crew.scout.backlog(), { items: [], failures: [] });
   assert.match(String(commands.at(-1)?.line), /^git grep /);
+
+  // Its Reporter reads the same ledger, SonarQube and the model, and posts the issue asked for.
+  const run = {
+    runId: "night-test",
+    startedAt: "2026-12-22T19:00:00.000Z",
+    endAt: new Date(2026, 11, 23, 7, 0).toISOString(),
+    restarts: 0,
+  };
+  await crew.reporter.baseline(run);
+  const path = await crew.reporter.write(run);
+
+  assert.equal(path, join(dir, "reports", "2026-12-23.md"));
+  const report = readFileSync(path, "utf8");
+  assert.match(report, /- Merged: 1\n/);
+  assert.ok(report.includes(`- Pull request: ${URL}\n`));
+  assert.match(
+    report,
+    /\| Open SonarQube issues \| n\/a \| 4 \|\n\| Coverage \| n\/a \| 80\.5% \|/,
+  );
+  assert.deepEqual(published, [`Add the night shift report of 2026-12-23: ${path}`]);
+  assert.deepEqual(events.slice(-3), ["quality.measured", "quality.measured", "report.written"]);
+  // The Reporter agent was asked on the same model as the Planner.
+  assert.deepEqual(world.started(), ["plan", "code", "plan"]);
+  const posted = requests.find(
+    (request) => request.method === "POST" && /issues$/.test(request.url),
+  );
+  assert.deepEqual(posted?.body, {
+    title: "Night shift report 2026-12-23 (night-test)",
+    body: report,
+    labels: [REPORT_LABEL],
+  });
   crew.dispose();
+});
+
+test("what an item taught is kept under the state directory", async (t) => {
+  const dir = tempDir(t);
+  const stateDir = join(dir, "state");
+  const world = new FakeWorld(dir, { verify: [false] });
+  const crew = createCrew({
+    config: configFor(join(dir, "repo")),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir,
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    log: () => {},
+    providers: [world.model],
+    coder: world.coder,
+    fetch: fakeFetch({}).fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    // The local checks fail once, then everything is refused: the push ends the item.
+    run: async (command) => ({ exitCode: command === "npm" ? 1 : 0, stdout: "", stderr: "no" }),
+  });
+  t.after(() => crew.dispose());
+
+  await crew.runItem(ITEM, new AbortController().signal);
+
+  const memory = new CrewMemory({ dir: statePaths(stateDir).memory, agentId: PLANNER_AGENT_ID });
+  const [lesson] = await memory.lessons();
+  assert.equal(lesson?.metadata?.key, "todo-1:unresolved");
+  assert.match(
+    String(lesson?.content),
+    /was left for a human after 3 revise rounds: npm run check failed/,
+  );
 });
 
 test("by default the crew is on the configured model, Tirion and a sandbox of the checkout", async (t) => {
@@ -147,6 +226,8 @@ test("by default the crew is on the configured model, Tirion and a sandbox of th
     settings: { model: DEFAULT_OMEGA_MODEL, reportIssue: false },
     env: { ANTHROPIC_API_KEY: "model-credential" },
     stateDir: join(dir, STATE_DIR),
+    runsDir: join(dir, RUNS_DIR),
+    reportsDir: join(dir, "reports"),
     log: (event) => void events.push(event),
   });
   t.after(() => crew.dispose());

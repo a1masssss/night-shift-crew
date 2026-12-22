@@ -73,6 +73,8 @@ function setup(t: TestContext, scenario: Scenario = {}) {
   const commands: string[] = [];
   const exits: number[] = [];
   const setups: CrewSetup[] = [];
+  const baselines: string[] = [];
+  const reported: RunState[] = [];
   const signals = new EventEmitter();
   let disposed = 0;
 
@@ -93,6 +95,16 @@ function setup(t: TestContext, scenario: Scenario = {}) {
         const entry = ledger.record({ item: item.id, outcome: "merged" });
         crewSetup.log("item.finished", { item: item.id, role: "supervisor" });
         return { status: "finished", resumed: false, entry };
+      },
+      reporter: {
+        baseline: async (run) => void baselines.push(run.runId),
+        write: async (run) => {
+          reported.push(run);
+          const path = join(crewSetup.reportsDir, "2026-12-23.md");
+          crewSetup.log("report.written", { role: "reporter" });
+          await crewSetup.publish?.(path, "Add the night shift report of 2026-12-23");
+          return path;
+        },
       },
       dispose: () => {
         disposed += 1;
@@ -131,6 +143,8 @@ function setup(t: TestContext, scenario: Scenario = {}) {
     commands,
     exits,
     setups,
+    baselines,
+    reported,
     signals,
     store,
     events,
@@ -142,17 +156,10 @@ function setup(t: TestContext, scenario: Scenario = {}) {
   };
 }
 
-test("start works until the end time, closes the run and pushes its log", async (t) => {
-  const reported: RunState[] = [];
-  const fixture = setup(t, {
-    context: {
-      report: async (run) => {
-        reported.push(run);
-        return "reports/2026-12-23.md";
-      },
-    },
-  });
+test("start works until the end time, closes the run and pushes its report and its log", async (t) => {
+  const fixture = setup(t);
   const { context, out, commands, setups, signals, store, events, dir } = fixture;
+  const { baselines, reported } = fixture;
 
   const code = await main(["start"], context);
 
@@ -174,14 +181,17 @@ test("start works until the end time, closes the run and pushes its log", async 
     "step.started",
     "item.finished",
   ]);
-  assert.equal(logged.at(-1), "run.finished");
-  // The Reporter was given the run while it was still open.
+  assert.deepEqual(logged.slice(-2), ["report.written", "run.finished"]);
+  // The Reporter read the quality as the run started, and was given the run while it was open.
+  assert.deepEqual(baselines, [run.runId]);
   const { finishedAt: _finishedAt, ...open } = run;
   assert.deepEqual(reported, [open]);
   // The crew got the configuration with the checkout as an absolute path, and was released.
   assert.equal(setups.length, 1);
   assert.equal(setups[0]?.config.target.path, dir);
   assert.equal(setups[0]?.stateDir, join(dir, ".nightshift"));
+  assert.equal(setups[0]?.runsDir, join(dir, "runs"));
+  assert.equal(setups[0]?.reportsDir, join(dir, "reports"));
   assert.equal(setups[0]?.settings.reportIssue, false);
   assert.equal(fixture.disposed(), 1);
   // The crew works on its own repository here: the log goes to it with the token.
@@ -191,6 +201,9 @@ test("start works until the end time, closes the run and pushes its log", async 
     `${dir} git push https://github.com/acme/app.git HEAD:refs/heads/main`,
   ]);
   assert.ok(commands.includes(`${dir} git commit -m Log night shift run ${run.runId} -- ${file}`));
+  // The report went out the same way, before the last push of the log.
+  const added = commands.indexOf(`${dir} git add -- ${join("reports", "2026-12-23.md")}`);
+  assert.ok(added >= 0 && added < commands.lastIndexOf(`${dir} git add -- ${file}`));
   assert.equal(signals.listenerCount("SIGTERM"), 0);
 
   const statusCode = await main(["status"], context);
@@ -222,7 +235,8 @@ test("a run found after its end time is closed, and a new one starts", async (t)
 
   assert.equal(await main(["start"], context), EXIT_OK);
 
-  assert.deepEqual(events(stale.runId), ["run.resumed", "run.finished"]);
+  // Closed with its report, as the start comment of the command says.
+  assert.deepEqual(events(stale.runId), ["run.resumed", "report.written", "run.finished"]);
   const next = store.load();
   assert.notEqual(next?.runId, stale.runId);
   assert.equal(Date.parse(String(next?.endAt)), EVENING + 33 * HOUR);
@@ -349,27 +363,48 @@ test("scout reports a source that failed and asks only for the credentials it ne
   ]);
 });
 
-test("report needs a run and the Reporter", async (t) => {
-  const { context, out, err, store } = setup(t);
+test("report writes and pushes the report of the run on disk, and logs nothing", async (t) => {
+  const fixture = setup(t);
+  const { context, out, err, store, commands, events, dir } = fixture;
 
   assert.equal(await main(["report"], context), EXIT_FAILED);
   assert.match(String(err[0]), /^No run yet/);
+  assert.equal(fixture.setups.length, 0);
 
   const run = openRun(store, "07:00", new Date(EVENING)).state;
-  assert.equal(await main(["report"], context), EXIT_FAILED);
-  assert.match(String(err[1]), /^The Reporter is not built yet/);
+  assert.equal(await main(["report"], context), EXIT_OK);
 
-  const written: string[] = [];
-  const withReporter = {
-    ...context,
-    report: async (reported: RunState) => {
-      written.push(reported.runId);
-      return "reports/2026-12-23.md";
-    },
-  };
-  assert.equal(await main(["report"], withReporter), EXIT_OK);
-  assert.deepEqual(written, [run.runId]);
-  assert.equal(out.at(-1), "Wrote reports/2026-12-23.md");
+  const file = join("reports", "2026-12-23.md");
+  assert.deepEqual(fixture.reported, [run]);
+  assert.equal(out.at(-1), `Wrote ${join(dir, file)}`);
+  assert.ok(
+    commands.includes(`${dir} git commit -m Add the night shift report of 2026-12-23 -- ${file}`),
+  );
+  assert.equal(
+    commands.at(-1),
+    `${dir} git push https://github.com/acme/app.git HEAD:refs/heads/main`,
+  );
+  // The run log is the supervisor's: a report asked for by hand adds no line to it.
+  assert.deepEqual(events(run.runId), []);
+  assert.deepEqual(fixture.baselines, []);
+  assert.equal(fixture.disposed(), 1);
+});
+
+test("report needs the credentials, and releases its crew when the Reporter fails", async (t) => {
+  const bare = setup(t, { env: { GITHUB_TOKEN: "github-credential" } });
+  openRun(bare.store, "07:00", new Date(EVENING));
+  assert.equal(await main(["report"], bare.context), EXIT_CONFIG);
+  assert.match(String(bare.err[0]), /SONARQUBE_TOKEN is not set/);
+
+  // A push that is refused: the Reporter throws after the file is written.
+  const refused = setup(t, { command: { exitCode: 1, stdout: "", stderr: "fatal: no" } });
+  openRun(refused.store, "07:00", new Date(EVENING));
+  assert.equal(await main(["report"], refused.context), EXIT_FAILED);
+  assert.match(
+    String(refused.err[0]),
+    /^nightshift report failed: git symbolic-ref failed: fatal: no/,
+  );
+  assert.equal(refused.disposed(), 1);
 });
 
 test("anything but one known command prints the usage", async (t) => {
