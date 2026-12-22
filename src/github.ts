@@ -81,6 +81,16 @@ export interface GitHubClientOptions {
   readonly sleep?: Sleep;
 }
 
+/** The headers of every request to the GitHub REST API, with the credential. */
+export function githubHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "night-shift-crew",
+  };
+}
+
 const PAGE = { per_page: 100 };
 
 /** A check run concluded one of these ways did not fail. */
@@ -158,12 +168,7 @@ export class GitHubClient {
     this.#api = new JsonApi({
       name: "GitHub",
       baseUrl: options.baseUrl ?? GITHUB_API_URL,
-      headers: {
-        Authorization: `Bearer ${options.token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "night-shift-crew",
-      },
+      headers: githubHeaders(options.token),
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.sleep ? { sleep: options.sleep } : {}),
     });
