@@ -1,0 +1,12 @@
+# Starts a Night Shift every evening. The supervisor stops by itself at the `endTime` of
+# nightshift.config.json. Installed together with nightshift.service; see the notes there.
+
+[Unit]
+Description=Start the Night Shift Crew every evening
+
+[Timer]
+OnCalendar=*-*-* 22:00:00
+Unit=nightshift.service
+
+[Install]
+WantedBy=timers.target

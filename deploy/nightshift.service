@@ -1,0 +1,54 @@
+# Night Shift Crew: the supervisor as a systemd user unit.
+#
+# Install, as the user that owns the checkout:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/nightshift.service deploy/nightshift.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nightshift.timer    # a shift every evening
+#   loginctl enable-linger "$USER"                    # run with nobody logged in
+#
+# Also `systemctl --user enable nightshift.service` if a reboot in the middle of the night should
+# be survived: the unit then starts at boot and carries on with the unfinished run.
+#
+#   systemctl --user start nightshift.service         # a shift right now
+#   systemctl --user stop nightshift.service          # finish the current step, then stop
+#   journalctl --user -u nightshift.service -f
+#   npm run nightshift -- status
+#
+# Adjust WorkingDirectory, EnvironmentFile and PATH below to the machine.
+
+[Unit]
+Description=Night Shift Crew supervisor
+Documentation=https://github.com/a1masssss/night-shift-crew
+# Restarted however often it crashes; systemd's start limit would give up after five.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# The crew's checkout: nightshift.config.json, .nightshift/ and runs/ are in it.
+WorkingDirectory=%h/night-shift-crew
+# The credentials named in .env.example, one NAME=value per line. Keep the file out of git
+# and readable by this user only (chmod 600).
+EnvironmentFile=%h/night-shift-crew/.env
+# node (22.18 or newer), npm, git and tirion must be found here.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node src/cli.ts start
+
+# The pull-the-plug guarantee: after a crash or a kill -9 the supervisor starts again and
+# carries on from the checkpoints, the ledger and the run log.
+Restart=always
+RestartSec=10
+# Not restarted: a shift that reached its end time or was asked to stop (exit 0), and a missing
+# configuration or credential (exit 78), which no restart fixes.
+RestartPreventExitStatus=0 78
+
+# SIGTERM goes to the supervisor alone. It lets the step in flight finish (a Tirion run or a wait
+# for the quality gate can take half an hour), saves the checkpoint and exits. What is left
+# after the timeout is killed, which the next start recovers from like any other kill.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45min
+
+[Install]
+WantedBy=default.target
