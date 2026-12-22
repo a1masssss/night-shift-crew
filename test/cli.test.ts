@@ -12,6 +12,7 @@ import {
   EXIT_FAILED,
   EXIT_OK,
   EXIT_USAGE,
+  JSON_FLAG,
   main,
   USAGE,
 } from "../src/cli.ts";
@@ -319,6 +320,72 @@ test("status before the first run says how to start one", async (t) => {
   assert.match(String(out[0]), /^No run yet\./);
 });
 
+const NO_RUN_JSON =
+  '{"runId":null,"endTime":null,"currentItem":null,"currentStep":null,' +
+  '"counts":{"merged":0,"failed":0,"needs-human":0},"lastHeartbeat":null}';
+
+test("status --json before the first run prints one object of nulls and exits as the text does", async (t) => {
+  const { context, out, err } = setup(t, { noConfig: true, env: {} });
+
+  const code = await main(["status", JSON_FLAG], context);
+
+  assert.equal(code, await main(["status"], context));
+  assert.equal(out.length, 2);
+  assert.equal(out[0], NO_RUN_JSON);
+  assert.deepEqual(err, []);
+});
+
+test("status --json prints what the text reports of a run in flight, as one JSON object", async (t) => {
+  const fixture = setup(t, {
+    play: (drain) => {
+      fixture.signals.emit("SIGTERM");
+      return drain.aborted ? "interrupted" : "merged";
+    },
+  });
+  const { context, out, err, store } = fixture;
+  await main(["start"], context);
+  const run = store.load();
+  out.length = 0;
+
+  assert.equal(await main(["status", JSON_FLAG], context), EXIT_OK);
+  assert.equal(await main(["status"], context), EXIT_OK);
+
+  assert.equal(out.length, 2);
+  assert.deepEqual(JSON.parse(String(out[0])), {
+    runId: run?.runId,
+    endTime: run?.endAt,
+    currentItem: "todo-1",
+    currentStep: "code",
+    counts: { merged: 0, failed: 0, "needs-human": 0 },
+    lastHeartbeat: null,
+  });
+  const text = String(out[1]).split("\n");
+  assert.equal(text[0], `Run ${run?.runId}: running`);
+  assert.match(String(text[1]), new RegExp(`, ends ${run?.endAt}, `));
+  assert.equal(text[2], "Current item: todo-1, step code");
+  assert.equal(text[3], "This run: 0 merged, 0 failed, 0 left for a human");
+  assert.equal(text[5], "Last heartbeat: none yet");
+  assert.deepEqual(err, []);
+});
+
+test("--json belongs to status alone, and no other argument may follow a command", async (t) => {
+  const { context, out, err } = setup(t);
+
+  for (const argv of [
+    ["start", JSON_FLAG],
+    ["report", JSON_FLAG],
+    ["scout", JSON_FLAG],
+    ["status", JSON_FLAG, "extra"],
+    ["status", "--JSON"],
+    ["help", JSON_FLAG],
+  ]) {
+    assert.equal(await main(argv, context), EXIT_USAGE);
+  }
+  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.deepEqual(out, []);
+  assert.match(USAGE, /^ {2}status .*--json/m);
+});
+
 test("scout prints the backlog with what the ledger holds, and needs no model credential", async (t) => {
   const rows = [
     ["src/list.ts", "3", "// FIXME: off by one"],
@@ -430,9 +497,16 @@ test("the nightshift script runs a command as a process of its own", (t) => {
 
   const status = spawnSync(process.execPath, [CLI, "status"], { cwd: dir, env, encoding: "utf8" });
   const unknown = spawnSync(process.execPath, [CLI], { cwd: dir, env, encoding: "utf8" });
+  const json = spawnSync(process.execPath, [CLI, "status", JSON_FLAG], {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  });
 
   assert.equal(status.status, EXIT_OK, status.stderr);
   assert.match(status.stdout, /^No run yet\./);
+  assert.equal(json.status, EXIT_OK, json.stderr);
+  assert.equal(json.stdout, `${NO_RUN_JSON}\n`);
   assert.equal(unknown.status, EXIT_USAGE);
   assert.match(unknown.stderr, /^Usage: npm run nightshift -- <command>/);
 });

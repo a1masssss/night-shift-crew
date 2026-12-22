@@ -28,7 +28,7 @@ import { REPORTS_DIR } from "./reporter.ts";
 import { type IntervalTimers, readRunLog } from "./runlog.ts";
 import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
 import { createScout } from "./scout/scout.ts";
-import { formatStatus, readStatus } from "./status.ts";
+import { formatStatus, formatStatusJson, readStatus } from "./status.ts";
 import type { StepLog } from "./steps.ts";
 import {
   ActivityRunLog,
@@ -46,12 +46,15 @@ export const EXIT_USAGE = 2;
 /** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
 export const EXIT_CONFIG = 78;
 
+/** The flag of `status` that prints the status as one JSON object. */
+export const JSON_FLAG = "--json";
+
 export const USAGE = [
   "Usage: npm run nightshift -- <command>",
   "",
   "Commands:",
   "  start   run the supervisor until the end time",
-  "  status  current item, step, counts, last heartbeat",
+  `  status  current item, step, counts, last heartbeat (${JSON_FLAG}: as one JSON object)`,
   "  report  write the morning report now",
   "  scout   print the backlog and exit",
 ].join("\n");
@@ -207,8 +210,11 @@ async function start(ctx: CliContext): Promise<number> {
   }
 }
 
-/** `status`: reads what is on disk; it needs no credential and no running supervisor. */
-function status(ctx: CliContext): number {
+/**
+ * `status`: reads what is on disk; it needs no credential and no running supervisor. With
+ * `--json` it prints one JSON object in place of the text.
+ */
+function status(ctx: CliContext, flags: readonly string[]): number {
   const paths = statePaths(stateDirOf(ctx));
   const run = new RunStateStore(paths.run).load();
   const now = ctx.now();
@@ -219,7 +225,7 @@ function status(ctx: CliContext): number {
     inFlight: new CheckpointStore({ dir: paths.checkpoints }).items(),
     now,
   });
-  ctx.out(formatStatus(current, now));
+  ctx.out(flags.includes(JSON_FLAG) ? formatStatusJson(current) : formatStatus(current, now));
   return EXIT_OK;
 }
 
@@ -275,11 +281,17 @@ async function scout(ctx: CliContext): Promise<number> {
   return backlog.failures.length === 0 ? EXIT_OK : EXIT_FAILED;
 }
 
-const COMMANDS = new Map<string, (ctx: CliContext) => number | Promise<number>>([
-  ["start", start],
-  ["status", status],
-  ["report", report],
-  ["scout", scout],
+/** A command and the flags that may follow its name. */
+interface Command {
+  readonly run: (ctx: CliContext, flags: readonly string[]) => number | Promise<number>;
+  readonly flags?: readonly string[];
+}
+
+const COMMANDS = new Map<string, Command>([
+  ["start", { run: start }],
+  ["status", { run: status, flags: [JSON_FLAG] }],
+  ["report", { run: report }],
+  ["scout", { run: scout }],
 ]);
 
 const HELP = ["help", "--help", "-h"];
@@ -287,14 +299,14 @@ const HELP = ["help", "--help", "-h"];
 /** Runs one `nightshift` command and returns the exit code of the process. */
 export async function main(argv: readonly string[], ctx: CliContext): Promise<number> {
   const [command = "", ...rest] = argv;
-  const handler = COMMANDS.get(command);
-  if (!handler || rest.length > 0) {
+  const chosen = COMMANDS.get(command);
+  if (!chosen || !rest.every((flag) => (chosen.flags ?? []).includes(flag))) {
     const help = HELP.includes(command) && rest.length === 0;
     (help ? ctx.out : ctx.err)(USAGE);
     return help ? EXIT_OK : EXIT_USAGE;
   }
   try {
-    return await handler(ctx);
+    return await chosen.run(ctx, rest);
   } catch (error) {
     if (error instanceof ConfigError) {
       ctx.err(error.message);

@@ -3,7 +3,13 @@ import { test } from "node:test";
 import type { LedgerEntry } from "../src/ledger.ts";
 import type { RunEvent, RunLogEntry } from "../src/runlog.ts";
 import type { RunState } from "../src/runstate.ts";
-import { formatStatus, readStatus, SILENCE_MS } from "../src/status.ts";
+import {
+  formatStatus,
+  formatStatusJson,
+  readStatus,
+  SILENCE_MS,
+  statusJson,
+} from "../src/status.ts";
 
 const RUN: RunState = {
   runId: "night-20261222T200000Z",
@@ -145,4 +151,82 @@ test("without a run there is nothing to report but how to start one", () => {
 
   assert.equal(status, undefined);
   assert.match(formatStatus(status, new Date(at(0))), /^No run yet\./);
+});
+
+const JSON_KEYS = ["runId", "endTime", "currentItem", "currentStep", "counts", "lastHeartbeat"];
+
+test("the JSON status is one object with the run, its end, the item, the counts and the heartbeat", () => {
+  const status = readStatus({
+    run: RUN,
+    entries: ENTRIES,
+    ledger: LEDGER,
+    inFlight: ["todo-2"],
+    now: new Date(at(6, 20)),
+  });
+
+  const text = formatStatusJson(status);
+
+  assert.ok(!text.includes("\n"));
+  const parsed = JSON.parse(text);
+  assert.deepEqual(Object.keys(parsed), JSON_KEYS);
+  assert.deepEqual(parsed, {
+    runId: "night-20261222T200000Z",
+    endTime: "2026-12-23T07:00:00.000Z",
+    currentItem: "todo-2",
+    currentStep: "code",
+    counts: { merged: 1, failed: 0, "needs-human": 1 },
+    lastHeartbeat: "2026-12-22T20:05:00.000Z",
+  });
+});
+
+test("the JSON status of a run between items, before its first heartbeat, has nulls for them", () => {
+  const status = readStatus({
+    run: RUN,
+    entries: [line(0, "run.started")],
+    ledger: [],
+    inFlight: [],
+    now: new Date(at(0)),
+  });
+
+  const parsed = JSON.parse(formatStatusJson(status));
+
+  assert.deepEqual(Object.keys(parsed), JSON_KEYS);
+  assert.deepEqual(parsed, {
+    runId: RUN.runId,
+    endTime: RUN.endAt,
+    currentItem: null,
+    currentStep: null,
+    counts: { merged: 0, failed: 0, "needs-human": 0 },
+    lastHeartbeat: null,
+  });
+});
+
+test("without a run the JSON status keeps every key, with nulls and zero counts", () => {
+  const parsed = JSON.parse(formatStatusJson(undefined));
+
+  assert.deepEqual(Object.keys(parsed), JSON_KEYS);
+  assert.deepEqual(parsed, {
+    runId: null,
+    endTime: null,
+    currentItem: null,
+    currentStep: null,
+    counts: { merged: 0, failed: 0, "needs-human": 0 },
+    lastHeartbeat: null,
+  });
+});
+
+test("the JSON status gives times in UTC, and null for a stored value that is not a time", () => {
+  const run = { ...RUN, endAt: "2026-12-23T08:00:00+01:00" };
+  const status = readStatus({
+    run,
+    entries: [{ ...line(1, "heartbeat"), ts: "a while ago" }],
+    ledger: [],
+    inFlight: [],
+    now: new Date(at(2)),
+  });
+
+  const json = statusJson(status);
+
+  assert.equal(json.endTime, "2026-12-23T07:00:00.000Z");
+  assert.equal(json.lastHeartbeat, null);
 });
