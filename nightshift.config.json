@@ -1,0 +1,22 @@
+{
+  "target": {
+    "repo": "a1masssss/night-shift-crew",
+    "path": "."
+  },
+  "sonar": {
+    "projectKey": "a1masssss_night-shift-crew",
+    "organization": "a1masssss",
+    "region": "eu"
+  },
+  "endTime": "07:00",
+  "limits": {
+    "reviseRounds": 3,
+    "tirionTimeoutMinutes": 30,
+    "tirionRetries": 3,
+    "gateTimeoutMinutes": 30,
+    "gatePollSeconds": 30,
+    "maxSupersteps": 128,
+    "idleSleepSeconds": 300
+  },
+  "sources": ["sonar", "github-issues", "coverage", "todo", "dependencies"]
+}

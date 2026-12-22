@@ -1,0 +1,270 @@
+import { readFileSync } from "node:fs";
+import { isMissingFile, isRecord } from "./jsonl.ts";
+
+export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
+
+/** Omega's own default Anthropic model string in 1.9.0 (`OMEGA_DEFAULT_BUILDER_MODEL`). */
+export const DEFAULT_OMEGA_MODEL = "anthropic:claude-sonnet-5-5";
+
+/** The work sources Scout can collect from. */
+export const SOURCE_NAMES = ["sonar", "github-issues", "coverage", "todo", "dependencies"] as const;
+
+export type SourceName = (typeof SOURCE_NAMES)[number];
+
+export const SONAR_REGIONS = ["eu", "us"] as const;
+
+export type SonarRegion = (typeof SONAR_REGIONS)[number];
+
+export interface TargetConfig {
+  /** The GitHub repository the crew works on, as `owner/name`. */
+  readonly repo: string;
+  /** Path of its local checkout. @default "." */
+  readonly path: string;
+}
+
+export interface SonarConfig {
+  readonly projectKey: string;
+  readonly organization?: string;
+  /** SonarQube Cloud region. @default "eu" */
+  readonly region: SonarRegion;
+}
+
+export interface LimitsConfig {
+  /** Revise rounds before an item is left for a human. */
+  readonly reviseRounds: number;
+  /** Timeout of one Tirion run; Omega's own subagent default of 2 minutes is too short. */
+  readonly tirionTimeoutMinutes: number;
+  /** Retries of a Tirion run that lost its provider connection (exit code 75). */
+  readonly tirionRetries: number;
+  /** How long the gate step waits for SonarQube and the GitHub checks. */
+  readonly gateTimeoutMinutes: number;
+  readonly gatePollSeconds: number;
+  /** Superstep budget of one item's workflow run; Omega's default is 64. */
+  readonly maxSupersteps: number;
+  /** Sleep before a rescan when the backlog is empty. */
+  readonly idleSleepSeconds: number;
+}
+
+/** The non-secret settings in `nightshift.config.json`. */
+export interface NightshiftConfig {
+  readonly target: TargetConfig;
+  readonly sonar: SonarConfig;
+  /** Local time of day the supervisor stops at, `HH:MM` on a 24-hour clock. @default "07:00" */
+  readonly endTime: string;
+  readonly limits: LimitsConfig;
+  /** Enabled work sources. @default all of them */
+  readonly sources: readonly SourceName[];
+}
+
+export const DEFAULT_LIMITS: LimitsConfig = {
+  reviseRounds: 3,
+  tirionTimeoutMinutes: 30,
+  tirionRetries: 3,
+  gateTimeoutMinutes: 30,
+  gatePollSeconds: 30,
+  maxSupersteps: 128,
+  idleSleepSeconds: 300,
+};
+
+export const DEFAULT_END_TIME = "07:00";
+
+/** A configuration that cannot be used; `problems` lists everything wrong with it. */
+export class ConfigError extends Error {
+  readonly problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
+    super(`Invalid configuration:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
+    this.name = "ConfigError";
+    this.problems = problems;
+  }
+}
+
+const END_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+
+type Problems = string[];
+
+/** The section as an object ({} when absent), with a problem for a wrong type or an unknown key. */
+function section(
+  value: unknown,
+  name: string,
+  keys: readonly string[],
+  problems: Problems,
+): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) {
+    problems.push(`${name} must be an object`);
+    return {};
+  }
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) problems.push(`${name}.${key} is not a known setting`);
+  }
+  return value;
+}
+
+function requiredString(value: unknown, name: string, problems: Problems): string {
+  if (typeof value === "string" && value.trim() !== "") return value;
+  problems.push(`${name} must be a non-empty string`);
+  return "";
+}
+
+function optionalString(
+  value: unknown,
+  name: string,
+  fallback: string,
+  problems: Problems,
+): string {
+  return value === undefined ? fallback : requiredString(value, name, problems);
+}
+
+function parseTarget(value: unknown, problems: Problems): TargetConfig {
+  const target = section(value, "target", ["repo", "path"], problems);
+  const repo = requiredString(target.repo, "target.repo", problems);
+  if (repo !== "" && !REPO_PATTERN.test(repo)) {
+    problems.push('target.repo must look like "owner/name"');
+  }
+  return { repo, path: optionalString(target.path, "target.path", ".", problems) };
+}
+
+function parseRegion(value: unknown, problems: Problems): SonarRegion {
+  if (value === undefined) return "eu";
+  if (SONAR_REGIONS.includes(value as SonarRegion)) return value as SonarRegion;
+  problems.push(`sonar.region must be one of ${SONAR_REGIONS.join(", ")}`);
+  return "eu";
+}
+
+function parseSonar(value: unknown, problems: Problems): SonarConfig {
+  const sonar = section(value, "sonar", ["projectKey", "organization", "region"], problems);
+  const projectKey = requiredString(sonar.projectKey, "sonar.projectKey", problems);
+  const region = parseRegion(sonar.region, problems);
+  if (sonar.organization === undefined) return { projectKey, region };
+  const organization = requiredString(sonar.organization, "sonar.organization", problems);
+  return { projectKey, organization, region };
+}
+
+function parseEndTime(value: unknown, problems: Problems): string {
+  if (value === undefined) return DEFAULT_END_TIME;
+  if (typeof value === "string" && END_TIME_PATTERN.test(value)) return value;
+  problems.push('endTime must be a time of day like "07:00"');
+  return DEFAULT_END_TIME;
+}
+
+function parseLimit(value: unknown, key: keyof LimitsConfig, problems: Problems): number {
+  if (value === undefined) return DEFAULT_LIMITS[key];
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  problems.push(`limits.${key} must be a positive integer`);
+  return DEFAULT_LIMITS[key];
+}
+
+function parseLimits(value: unknown, problems: Problems): LimitsConfig {
+  const keys = Object.keys(DEFAULT_LIMITS) as (keyof LimitsConfig)[];
+  const limits = section(value, "limits", keys, problems);
+  const entries = keys.map((key) => [key, parseLimit(limits[key], key, problems)] as const);
+  return Object.fromEntries(entries) as unknown as LimitsConfig;
+}
+
+function parseSources(value: unknown, problems: Problems): readonly SourceName[] {
+  if (value === undefined) return SOURCE_NAMES;
+  if (!Array.isArray(value)) {
+    problems.push("sources must be an array");
+    return [];
+  }
+  const unknown = value.filter((name) => !SOURCE_NAMES.includes(name));
+  for (const name of unknown) {
+    problems.push(`sources: ${JSON.stringify(name)} is not one of ${SOURCE_NAMES.join(", ")}`);
+  }
+  // In the canonical order, each source once.
+  return SOURCE_NAMES.filter((name) => value.includes(name));
+}
+
+const ROOT_KEYS = ["target", "sonar", "endTime", "limits", "sources"];
+
+/** Validates parsed JSON and fills in the defaults. Throws a `ConfigError` listing every problem. */
+export function parseConfig(raw: unknown): NightshiftConfig {
+  if (!isRecord(raw)) throw new ConfigError(["the configuration must be a JSON object"]);
+  const problems: Problems = [];
+  const root = section(raw, "config", ROOT_KEYS, problems);
+  const config: NightshiftConfig = {
+    target: parseTarget(root.target, problems),
+    sonar: parseSonar(root.sonar, problems),
+    endTime: parseEndTime(root.endTime, problems),
+    limits: parseLimits(root.limits, problems),
+    sources: parseSources(root.sources, problems),
+  };
+  if (problems.length > 0) throw new ConfigError(problems);
+  return config;
+}
+
+/** Reads a file as text; tests pass a fake. */
+export type ReadTextFile = (path: string) => string;
+
+/** Loads and validates `nightshift.config.json`. */
+export function loadConfig(
+  path: string = DEFAULT_CONFIG_PATH,
+  readText: ReadTextFile = (file) => readFileSync(file, "utf8"),
+): NightshiftConfig {
+  let text: string;
+  try {
+    text = readText(path);
+  } catch (error) {
+    if (isMissingFile(error)) throw new ConfigError([`${path} does not exist`]);
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new ConfigError([`${path} is not valid JSON: ${(error as Error).message}`]);
+  }
+  return parseConfig(raw);
+}
+
+/** Environment variables, as in `process.env`. */
+export type Env = Readonly<Record<string, string | undefined>>;
+
+/** The environment variable each secret comes from; the same list as `.env.example`. */
+export const SECRET_ENV = {
+  anthropicApiKey: "ANTHROPIC_API_KEY",
+  githubToken: "GITHUB_TOKEN",
+  sonarqubeToken: "SONARQUBE_TOKEN",
+} as const;
+
+export type Secrets = { readonly [K in keyof typeof SECRET_ENV]: string };
+
+/** Reads the credentials. Throws a `ConfigError` naming the missing variables, never a value. */
+export function readSecrets(env: Env): Secrets {
+  const names = Object.entries(SECRET_ENV);
+  const missing = names.filter(([, name]) => !env[name]).map(([, name]) => name);
+  if (missing.length > 0) {
+    throw new ConfigError(missing.map((name) => `environment variable ${name} is not set`));
+  }
+  return Object.fromEntries(names.map(([key, name]) => [key, env[name]])) as Secrets;
+}
+
+/** The non-secret settings that come from the environment. */
+export interface EnvSettings {
+  /** Model for the Omega agents, from `OMEGA_MODEL`. */
+  readonly model: string;
+  /** Whether the morning report is also posted as a GitHub issue, from `REPORT_ISSUE=1`. */
+  readonly reportIssue: boolean;
+}
+
+export function readEnvSettings(env: Env): EnvSettings {
+  return {
+    model: env.OMEGA_MODEL || DEFAULT_OMEGA_MODEL,
+    reportIssue: env.REPORT_ISSUE === "1",
+  };
+}
+
+/**
+ * The next moment the local clock reads `endTime` (`HH:MM`), strictly after `now`: later today,
+ * or tomorrow when that time of day has passed.
+ */
+export function resolveEndTime(endTime: string, now: Date): Date {
+  const match = END_TIME_PATTERN.exec(endTime);
+  if (!match) throw new ConfigError(['endTime must be a time of day like "07:00"']);
+  const end = new Date(now);
+  end.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (end.getTime() <= now.getTime()) end.setDate(end.getDate() + 1);
+  return end;
+}

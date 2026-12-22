@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  ConfigError,
+  DEFAULT_CONFIG_PATH,
+  DEFAULT_LIMITS,
+  DEFAULT_OMEGA_MODEL,
+  loadConfig,
+  parseConfig,
+  readEnvSettings,
+  readSecrets,
+  resolveEndTime,
+  SOURCE_NAMES,
+} from "../src/config.ts";
+
+const minimal = {
+  target: { repo: "octo/widgets" },
+  sonar: { projectKey: "octo_widgets" },
+};
+
+/** The problems `parseConfig` reports for `raw`. */
+function problemsOf(raw: unknown): readonly string[] {
+  try {
+    parseConfig(raw);
+  } catch (error) {
+    assert.ok(error instanceof ConfigError);
+    return error.problems;
+  }
+  return [];
+}
+
+test("fills in the defaults for a minimal configuration", () => {
+  assert.deepEqual(parseConfig(minimal), {
+    target: { repo: "octo/widgets", path: "." },
+    sonar: { projectKey: "octo_widgets", region: "eu" },
+    endTime: "07:00",
+    limits: DEFAULT_LIMITS,
+    sources: SOURCE_NAMES,
+  });
+});
+
+test("keeps every explicit setting", () => {
+  const config = parseConfig({
+    target: { repo: "octo/widgets", path: "/srv/widgets" },
+    sonar: { projectKey: "octo_widgets", organization: "octo", region: "us" },
+    endTime: "06:30",
+    limits: { reviseRounds: 2, tirionTimeoutMinutes: 45 },
+    sources: ["todo", "sonar", "todo"],
+  });
+
+  assert.deepEqual(config.target, { repo: "octo/widgets", path: "/srv/widgets" });
+  assert.deepEqual(config.sonar, {
+    projectKey: "octo_widgets",
+    organization: "octo",
+    region: "us",
+  });
+  assert.equal(config.endTime, "06:30");
+  assert.deepEqual(config.limits, { ...DEFAULT_LIMITS, reviseRounds: 2, tirionTimeoutMinutes: 45 });
+  assert.deepEqual(config.sources, ["sonar", "todo"]);
+});
+
+test("the defaults set Omega's limits explicitly", () => {
+  assert.equal(DEFAULT_LIMITS.reviseRounds, 3);
+  assert.equal(DEFAULT_LIMITS.tirionTimeoutMinutes, 30);
+  assert.equal(DEFAULT_LIMITS.tirionRetries, 3);
+  assert.ok(DEFAULT_LIMITS.maxSupersteps > 64);
+});
+
+test("reports every problem at once", () => {
+  const problems = problemsOf({
+    target: { repo: "not-a-slug", path: "" },
+    sonar: { region: "mars", organization: 7 },
+    endTime: "7am",
+    limits: { reviseRounds: 0, gatePollSeconds: 1.5, maxSupersteps: "many" },
+    sources: ["todo", "jira"],
+  });
+
+  assert.deepEqual(problems, [
+    'target.repo must look like "owner/name"',
+    "target.path must be a non-empty string",
+    "sonar.projectKey must be a non-empty string",
+    "sonar.region must be one of eu, us",
+    "sonar.organization must be a non-empty string",
+    'endTime must be a time of day like "07:00"',
+    "limits.reviseRounds must be a positive integer",
+    "limits.gatePollSeconds must be a positive integer",
+    "limits.maxSupersteps must be a positive integer",
+    'sources: "jira" is not one of sonar, github-issues, coverage, todo, dependencies',
+  ]);
+});
+
+test("requires the target repository and the Sonar project key", () => {
+  assert.deepEqual(problemsOf({}), [
+    "target.repo must be a non-empty string",
+    "sonar.projectKey must be a non-empty string",
+  ]);
+});
+
+test("rejects settings it does not know, so a typo is not silently ignored", () => {
+  const problems = problemsOf({
+    ...minimal,
+    endtime: "07:00",
+    limits: { reviseRound: 3 },
+    target: { repo: "octo/widgets", branch: "main" },
+  });
+
+  assert.deepEqual(problems, [
+    "config.endtime is not a known setting",
+    "target.branch is not a known setting",
+    "limits.reviseRound is not a known setting",
+  ]);
+});
+
+test("rejects sections and values of the wrong type", () => {
+  assert.deepEqual(problemsOf([]), ["the configuration must be a JSON object"]);
+  assert.deepEqual(problemsOf(null), ["the configuration must be a JSON object"]);
+  assert.deepEqual(problemsOf({ ...minimal, limits: 3, sources: "todo", endTime: 7 }), [
+    'endTime must be a time of day like "07:00"',
+    "limits must be an object",
+    "sources must be an array",
+  ]);
+  assert.deepEqual(problemsOf({ ...minimal, endTime: "24:00" }), [
+    'endTime must be a time of day like "07:00"',
+  ]);
+});
+
+test("the error message lists the problems", () => {
+  assert.throws(() => parseConfig({}), {
+    name: "ConfigError",
+    message:
+      "Invalid configuration:\n- target.repo must be a non-empty string\n- sonar.projectKey must be a non-empty string",
+  });
+});
+
+test("loadConfig reads and validates the file", () => {
+  const paths: string[] = [];
+  const config = loadConfig(undefined, (path) => {
+    paths.push(path);
+    return JSON.stringify(minimal);
+  });
+
+  assert.deepEqual(paths, [DEFAULT_CONFIG_PATH]);
+  assert.equal(config.target.repo, "octo/widgets");
+});
+
+test("loadConfig explains a missing or malformed file", () => {
+  const missing = () => {
+    throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+  };
+  const denied = () => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  };
+
+  assert.throws(() => loadConfig("custom.json", missing), /custom\.json does not exist/);
+  assert.throws(() => loadConfig("custom.json", () => "{ nope"), /custom\.json is not valid JSON/);
+  assert.throws(() => loadConfig("custom.json", denied), { code: "EACCES" });
+});
+
+test("the repository's own nightshift.config.json is valid", () => {
+  const config = loadConfig();
+
+  assert.match(config.target.repo, /^[\w.-]+\/[\w.-]+$/);
+  assert.deepEqual(config.limits, DEFAULT_LIMITS);
+});
+
+test("readSecrets takes the credentials from the environment", () => {
+  const secrets = readSecrets({
+    ANTHROPIC_API_KEY: "model-credential",
+    GITHUB_TOKEN: "github-credential",
+    SONARQUBE_TOKEN: "sonar-credential",
+    UNRELATED: "x",
+  });
+
+  assert.deepEqual(secrets, {
+    anthropicApiKey: "model-credential",
+    githubToken: "github-credential",
+    sonarqubeToken: "sonar-credential",
+  });
+});
+
+test("readSecrets names the missing variables and never a value", () => {
+  const env = { ANTHROPIC_API_KEY: "model-credential", GITHUB_TOKEN: "" };
+
+  assert.throws(
+    () => readSecrets(env),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.problems, [
+        "environment variable GITHUB_TOKEN is not set",
+        "environment variable SONARQUBE_TOKEN is not set",
+      ]);
+      assert.doesNotMatch(error.message, /model-credential/);
+      return true;
+    },
+  );
+});
+
+test("readEnvSettings defaults the model and the report issue flag", () => {
+  assert.deepEqual(readEnvSettings({}), { model: DEFAULT_OMEGA_MODEL, reportIssue: false });
+  assert.deepEqual(readEnvSettings({ OMEGA_MODEL: "", REPORT_ISSUE: "0" }), {
+    model: DEFAULT_OMEGA_MODEL,
+    reportIssue: false,
+  });
+  assert.deepEqual(readEnvSettings({ OMEGA_MODEL: "anthropic:other", REPORT_ISSUE: "1" }), {
+    model: "anthropic:other",
+    reportIssue: true,
+  });
+  assert.match(DEFAULT_OMEGA_MODEL, /^anthropic:/);
+});
+
+test("resolveEndTime picks today when the time of day is still ahead", () => {
+  const now = new Date(2026, 11, 23, 1, 30, 15);
+
+  assert.deepEqual(resolveEndTime("07:00", now), new Date(2026, 11, 23, 7, 0, 0));
+});
+
+test("resolveEndTime picks tomorrow when the time of day has passed or is now", () => {
+  assert.deepEqual(
+    resolveEndTime("07:00", new Date(2026, 11, 22, 22, 0, 0)),
+    new Date(2026, 11, 23, 7, 0, 0),
+  );
+  assert.deepEqual(
+    resolveEndTime("07:00", new Date(2026, 11, 23, 7, 0, 0)),
+    new Date(2026, 11, 24, 7, 0, 0),
+  );
+  assert.deepEqual(
+    resolveEndTime("00:05", new Date(2026, 11, 31, 23, 59, 0)),
+    new Date(2027, 0, 1, 0, 5, 0),
+  );
+});
+
+test("resolveEndTime rejects a malformed time", () => {
+  assert.throws(() => resolveEndTime("7", new Date(2026, 11, 22)), ConfigError);
+});
