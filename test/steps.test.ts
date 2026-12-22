@@ -25,6 +25,18 @@ test("the first prompt carries the item, the brief and the rules", () => {
   assert.match(prompt, /Do not push and do not open a pull request\.$/);
 });
 
+test("every prompt says what a run with nobody to approve a command must not do", () => {
+  const first = coderPrompt(ITEM, "Goal: fix it.", null);
+  const revision = coderPrompt(ITEM, "Goal: fix it.", { round: 1, cause: "tirion", feedback: "" });
+
+  for (const prompt of [first, revision]) {
+    assert.match(prompt, /one that needs approval is refused and ends your run as failed/);
+    assert.match(prompt, /Do not run inline code \(`node -e`/);
+    assert.match(prompt, /dependencies are already installed in this worktree/);
+    assert.match(prompt, /such as `npm ci` or `npm install`, is refused the same way/);
+  }
+});
+
 test("a revision prompt says what failed and why", () => {
   const prompt = coderPrompt(ITEM, "Goal: fix it.", {
     round: 2,

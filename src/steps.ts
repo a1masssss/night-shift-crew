@@ -125,6 +125,9 @@ const REVISE_INTRO: Record<ReviseCause, string> = {
 const CODER_RULES = [
   "Rules:",
   "- You work unattended. Nobody can answer questions: decide and carry on.",
+  // What ended the first Tirion runs of the crew: `node -e` in one, `npm ci` in the next.
+  "- Nobody can approve a command either: one that needs approval is refused and ends your run as failed. Do not run inline code (`node -e`, `python -c`, `bash -c`, `eval`, command substitution, a download piped to a shell). Try things out through the project's tests and scripts instead.",
+  "- The dependencies are already installed in this worktree (`node_modules`). A command that reaches the network, such as `npm ci` or `npm install`, is refused the same way: run one only when the work item cannot be done without it.",
   "- Work only in this git worktree, on the branch that is checked out. Do not switch branches.",
   "- Run `npm run check` and fix what it reports until it passes.",
   "- Commit your work with imperative commit messages. Do not push and do not open a pull request.",
