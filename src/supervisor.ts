@@ -116,6 +116,11 @@ export interface SupervisorOptions {
   readonly stop?: AbortSignal;
   /** Extra detail for each heartbeat (`Activity.detail`). */
   readonly heartbeatDetail?: () => JsonObject;
+  /**
+   * Runs once the start of the run is logged and before any work, such as the Reporter's reading
+   * of the quality at the start of the shift. A failure is ignored.
+   */
+  readonly started?: () => Promise<void>;
   /** Commits and pushes the run log. Without it the log stays local. */
   readonly publish?: () => Promise<void>;
   /** @default 30 minutes */
@@ -178,6 +183,7 @@ export class Supervisor {
     this.#publishedAt = this.#now().getTime();
     const unwatch = this.#watch();
     try {
+      await this.#started();
       await this.#resumeInFlight();
       await this.#work();
     } finally {
@@ -190,6 +196,14 @@ export class Supervisor {
 
   #stopRequested(): boolean {
     return this.#options.stop?.aborted === true;
+  }
+
+  async #started(): Promise<void> {
+    try {
+      await this.#options.started?.();
+    } catch {
+      // Not what the night depends on: the work goes on without it.
+    }
   }
 
   /** The heartbeat, the stop request and the housekeeping timer, until the returned call. */

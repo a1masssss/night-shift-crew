@@ -157,6 +157,43 @@ test("works through the backlog, the most urgent first, until the end time", asy
   assert.equal(intervals.size, 0);
 });
 
+test("the start of the run is followed by its hook, before any work", async (t) => {
+  const seen: string[][] = [];
+  const fixture = setup(t, {
+    scans: [[A]],
+    options: {
+      started: async () => {
+        seen.push([...fixture.events(), ...fixture.ran]);
+        fixture.log.append("quality.measured", { role: "reporter" });
+      },
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(seen, [["run.started"]]);
+  assert.deepEqual(fixture.events().slice(0, 3), [
+    "run.started",
+    "quality.measured",
+    "backlog.scanned",
+  ]);
+  assert.deepEqual(fixture.ran, ["a"]);
+});
+
+test("a start hook that fails does not stop the night", async (t) => {
+  const { supervisor, ran } = setup(t, {
+    scans: [[A]],
+    options: {
+      started: async () => {
+        throw new Error("SonarQube is down");
+      },
+    },
+  });
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 1 });
+  assert.deepEqual(ran, ["a"]);
+});
+
 test("a restart resumes the item in flight from its checkpoint before it scans", async (t) => {
   const fixture = setup(t, { scans: [[A, B]], options: { resumed: true } });
   const { supervisor, ledger, checkpoints, ran, events } = fixture;
