@@ -1,0 +1,211 @@
+import { join, resolve } from "node:path";
+import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
+import { CheckpointStore } from "./checkpoint.ts";
+import type { Env, EnvSettings, NightshiftConfig, Secrets } from "./config.ts";
+import {
+  createGatekeeper,
+  DEFAULT_BASE_BRANCH,
+  gitCredentialArgs,
+  gitCredentialEnv,
+  githubRemote,
+} from "./gatekeeper.ts";
+import type { Fetch, Sleep } from "./http.ts";
+import { Ledger } from "./ledger.ts";
+import { createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
+import { plannerAgent } from "./roles/planner.ts";
+import { createScout } from "./scout/scout.ts";
+import type { StepLog, TaskDeps } from "./steps.ts";
+import type { BacklogSource, RunItem } from "./supervisor.ts";
+import { type Coder, createTirionSandbox, createTirionSupervisor, TirionWorker } from "./tirion.ts";
+import { runTask } from "./workflow.ts";
+import {
+  DEFAULT_BASE_REF,
+  GitWorkspace,
+  type RunCommand,
+  sandboxCommandRunner,
+  worktreesDirOf,
+} from "./worktree.ts";
+
+/** The crew's state directory, git-ignored, in the directory the supervisor runs in. */
+export const STATE_DIR = ".nightshift";
+
+/** The directory of the run logs, committed to the crew's repository. */
+export const RUNS_DIR = "runs";
+
+/** Where each piece of state lives under a state directory. */
+export interface StatePaths {
+  /** The run the supervisor is on. */
+  readonly run: string;
+  readonly ledger: string;
+  readonly checkpoints: string;
+  /** Tirion's evidence and the subagent session store. */
+  readonly tirion: string;
+}
+
+export function statePaths(stateDir: string): StatePaths {
+  return {
+    run: join(stateDir, "run.json"),
+    ledger: join(stateDir, "ledger.jsonl"),
+    checkpoints: join(stateDir, "checkpoints"),
+    tirion: join(stateDir, "tirion"),
+  };
+}
+
+/** A `RunCommand` that runs programs on this machine, in an Omega sandbox rooted at `root`. */
+export function localCommandRunner(root: string): RunCommand {
+  const path = resolve(root);
+  return sandboxCommandRunner(createSandbox({ mode: "local", root: path }), path);
+}
+
+const FETCH_TIMEOUT_MS = 5 * 60_000;
+
+/** How long the Gatekeeper agent may take over one review note. */
+export const REVIEW_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * The `git fetch` that brings the checkout's `origin/main` up to date. New branches start
+ * there, so each item builds on the pull requests merged earlier in the night.
+ */
+export function fetchBaseArgs(remote: string): string[] {
+  return [
+    ...gitCredentialArgs(),
+    ...["fetch", remote, `+refs/heads/${DEFAULT_BASE_BRANCH}:refs/remotes/${DEFAULT_BASE_REF}`],
+  ];
+}
+
+export interface CrewSetup {
+  readonly config: NightshiftConfig;
+  readonly secrets: Secrets;
+  readonly settings: EnvSettings;
+  /** The environment the model provider reads its key from. */
+  readonly env: Env;
+  /** The crew's state directory, `.nightshift` in production. */
+  readonly stateDir: string;
+  /** Writes the crew's run log events. */
+  readonly log: StepLog;
+  /** Runs git and npm in the target checkout. @default an Omega sandbox rooted there */
+  readonly run?: RunCommand;
+  /** The model providers of the agents. @default the provider of the configured model */
+  readonly providers?: readonly ModelProvider[];
+  /** The Coder. @default Tirion, as an Omega CLI subagent */
+  readonly coder?: Coder;
+  readonly fetch?: Fetch;
+  readonly sleep?: Sleep;
+  readonly now?: () => Date;
+}
+
+/** The crew of one target repository, as the supervisor uses it. */
+export interface Crew {
+  readonly scout: BacklogSource;
+  readonly ledger: Ledger;
+  readonly checkpoints: CheckpointStore;
+  readonly runItem: RunItem;
+  /** Releases what the crew holds, such as the subagent supervisor. */
+  dispose(): void;
+}
+
+interface Tirion {
+  readonly coder: Coder;
+  dispose(): void;
+}
+
+/** Tirion behind Omega's subagent supervisor, with the time limit and retries of the configuration. */
+function tirionCoder(setup: CrewSetup, repo: string, evidenceDir: string): Tirion {
+  const { limits } = setup.config;
+  const timeoutMs = limits.tirionTimeoutMinutes * 60_000;
+  const supervisor = createTirionSupervisor({
+    sessionsPath: join(evidenceDir, "sessions.json"),
+    timeoutMs,
+  });
+  const coder = new TirionWorker({
+    supervisor,
+    sandbox: createTirionSandbox({ root: repo, timeoutMs }),
+    evidenceDir,
+    timeoutMs,
+    retries: limits.tirionRetries,
+    onEvent: (event, item, detail) => setup.log(event, { item, role: "coder", detail }),
+  });
+  return { coder, dispose: () => supervisor.dispose() };
+}
+
+function clock(setup: CrewSetup) {
+  return setup.now ? { now: setup.now } : {};
+}
+
+function http(setup: CrewSetup) {
+  return {
+    ...(setup.fetch ? { fetch: setup.fetch } : {}),
+    ...(setup.sleep ? { sleep: setup.sleep } : {}),
+  };
+}
+
+/**
+ * Builds the crew on the real services: the Scout, the Planner and Gatekeeper agents on the
+ * configured model, Tirion as the Coder, git worktrees inside the target checkout, GitHub and
+ * SonarQube. Tests replace the outside world through the optional fields of the setup.
+ */
+export function createCrew(setup: CrewSetup): Crew {
+  const { config, secrets, settings } = setup;
+  const paths = statePaths(setup.stateDir);
+  const repo = resolve(config.target.path);
+  const run = setup.run ?? localCommandRunner(repo);
+  const providers = setup.providers ?? [
+    createProviderFromModel(settings.model, { env: { ...setup.env } }),
+  ];
+  const tirion = setup.coder
+    ? { coder: setup.coder, dispose: () => {} }
+    : tirionCoder(setup, repo, paths.tirion);
+  const ledger = new Ledger({ path: paths.ledger, ...clock(setup) });
+  const checkpoints = new CheckpointStore({ dir: paths.checkpoints, ...clock(setup) });
+  const reviewer = createReviewer({
+    agent: gatekeeperAgent(settings.model),
+    providers,
+    signal: () => AbortSignal.timeout(REVIEW_TIMEOUT_MS),
+  });
+  const deps: TaskDeps = {
+    coder: tirion.coder,
+    // Inside the target checkout: its sandbox reaches them, and they find its node_modules.
+    workspace: new GitWorkspace({
+      repoPath: repo,
+      worktreesDir: worktreesDirOf(join(repo, STATE_DIR)),
+      run,
+    }),
+    gatekeeper: createGatekeeper({
+      config,
+      secrets,
+      run,
+      reviewer,
+      ...http(setup),
+      ...clock(setup),
+    }),
+    ledger,
+    reviseRounds: config.limits.reviseRounds,
+    log: setup.log,
+  };
+  const planner = plannerAgent(settings.model);
+  const fetchBase = fetchBaseArgs(githubRemote(config.target.repo));
+  const runItem: RunItem = async (item, drain) => {
+    // A fetch that fails leaves an older base: the item can still be worked on.
+    await run("git", fetchBase, {
+      cwd: repo,
+      timeoutMs: FETCH_TIMEOUT_MS,
+      env: gitCredentialEnv(secrets.githubToken),
+    });
+    return runTask({
+      item,
+      deps,
+      planner,
+      providers,
+      checkpoints,
+      maxSupersteps: config.limits.maxSupersteps,
+      drain,
+    });
+  };
+  return {
+    scout: createScout({ config, secrets, run, ...http(setup) }),
+    ledger,
+    checkpoints,
+    runItem,
+    dispose: tirion.dispose,
+  };
+}
