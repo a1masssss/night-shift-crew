@@ -31,6 +31,8 @@ test("a green item goes from plan to merge and into the ledger", async (t) => {
   assert.deepEqual(result.entry, ledger.get("todo-1"));
   assert.deepEqual(checkpoints.items(), []);
   assert.deepEqual(world.state().prs, { "night/todo-1": { number: 1, open: false, merged: true } });
+  // Merged: the worktree is not needed any more.
+  assert.deepEqual(world.state().released, { "todo-1": true });
   assert.deepEqual(
     runLog.entries().map((entry) => `${entry.event} ${entry.detail?.step ?? ""}`.trim()),
     [
@@ -143,6 +145,8 @@ test("after 3 revise rounds the pull request is closed and the item left for a h
   ]);
   assert.deepEqual(world.state().prs["night/todo-1"], { number: 1, open: false, merged: false });
   assert.deepEqual(world.state().needsHuman, ["todo-1"]);
+  // Left for a human: the worktree keeps its files.
+  assert.deepEqual(world.state().released, { "todo-1": false });
   assert.equal(result.entry?.outcome, "needs-human");
   assert.equal(
     result.entry?.reason,
@@ -190,6 +194,22 @@ test("a pull request that cannot be merged is recorded as failed", async (t) => 
   assert.equal(entry?.pr, "https://github.example/pull/1");
 });
 
+test("a worktree that cannot be freed does not change how the item ended", async (t) => {
+  const { ledger, checkpoints, options } = taskFixture(tempDir(t));
+  const workspace = {
+    ...options.deps.workspace,
+    release: async () => {
+      throw new Error("git is down");
+    },
+  };
+
+  const result = await runTask({ ...options, deps: { ...options.deps, workspace } });
+
+  assert.equal(result.status, "finished");
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.deepEqual(checkpoints.items(), []);
+});
+
 test("an item in the ledger is never run again", async (t) => {
   const { world, ledger, checkpoints, options } = taskFixture(tempDir(t));
   const first = await runTask(options);
@@ -215,6 +235,8 @@ test("an item in the ledger is never run again", async (t) => {
   const again = await runTask(options);
 
   assert.deepEqual(again, { status: "finished", resumed: false, entry: first.entry });
+  // The worktree a killed process may have left is freed again, which is safe to repeat.
+  assert.deepEqual(world.state().released, { "todo-1": true });
   assert.equal(world.calls().length, calls);
   assert.equal(ledger.entries().length, 1);
   assert.deepEqual(checkpoints.items(), []);

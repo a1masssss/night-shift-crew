@@ -256,9 +256,26 @@ function recordFailure(options: TaskRunOptions, output: AgentWorkflowRunOutput):
   });
 }
 
-function finish(options: TaskRunOptions, resumed: boolean, entry: LedgerEntry): TaskRunResult {
+/**
+ * Frees the worktree of an item that is in the ledger. Housekeeping only: an item ends the same
+ * way whether its worktree could be freed or not.
+ */
+async function release(options: TaskRunOptions, entry: LedgerEntry): Promise<void> {
+  try {
+    await options.deps.workspace.release(options.item, entry.outcome === "merged");
+  } catch {
+    // Left on disk: the next night's worktree of another item does not depend on it.
+  }
+}
+
+async function finish(
+  options: TaskRunOptions,
+  resumed: boolean,
+  entry: LedgerEntry,
+): Promise<TaskRunResult> {
   // The ledger first: an item with an entry and a leftover checkpoint is finished all the same.
   options.checkpoints.remove(options.item.id);
+  await release(options, entry);
   options.deps.log?.("item.finished", {
     item: options.item.id,
     role: "supervisor",
@@ -277,6 +294,8 @@ export async function runTask(options: TaskRunOptions): Promise<TaskRunResult> {
   const done = deps.ledger.get(item.id);
   if (done) {
     checkpoints.remove(item.id);
+    // A process killed after the ledger entry may have left the worktree behind.
+    await release(options, done);
     return { status: "finished", resumed: false, entry: done };
   }
   const saved = checkpoints.load(item.id);
