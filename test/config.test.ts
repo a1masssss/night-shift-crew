@@ -195,6 +195,20 @@ test("readSecrets names the missing variables and never a value", () => {
   );
 });
 
+test("readSecrets reads only the credentials a command asks for", () => {
+  const env = { GITHUB_TOKEN: "github-credential" };
+
+  assert.deepEqual(readSecrets(env, ["githubToken"]), { githubToken: "github-credential" });
+  assert.throws(
+    () => readSecrets(env, ["githubToken", "sonarqubeToken"]),
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigError);
+      assert.deepEqual(error.problems, ["environment variable SONARQUBE_TOKEN is not set"]);
+      return true;
+    },
+  );
+});
+
 test("readEnvSettings defaults the model and the report issue flag", () => {
   assert.deepEqual(readEnvSettings({}), { model: DEFAULT_OMEGA_MODEL, reportIssue: false });
   assert.deepEqual(readEnvSettings({ OMEGA_MODEL: "", REPORT_ISSUE: "0" }), {

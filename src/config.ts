@@ -231,14 +231,24 @@ export const SECRET_ENV = {
 
 export type Secrets = { readonly [K in keyof typeof SECRET_ENV]: string };
 
-/** Reads the credentials. Throws a `ConfigError` naming the missing variables, never a value. */
-export function readSecrets(env: Env): Secrets {
-  const names = Object.entries(SECRET_ENV);
+export type SecretName = keyof Secrets;
+
+const SECRET_NAMES = Object.keys(SECRET_ENV) as SecretName[];
+
+/**
+ * Reads the credentials, or only the ones in `only` for a command that needs no more. Throws a
+ * `ConfigError` naming the missing variables, never a value.
+ */
+export function readSecrets<K extends SecretName = SecretName>(
+  env: Env,
+  only: readonly K[] = SECRET_NAMES as K[],
+): Pick<Secrets, K> {
+  const names = only.map((key) => [key, SECRET_ENV[key]] as const);
   const missing = names.filter(([, name]) => !env[name]).map(([, name]) => name);
   if (missing.length > 0) {
     throw new ConfigError(missing.map((name) => `environment variable ${name} is not set`));
   }
-  return Object.fromEntries(names.map(([key, name]) => [key, env[name]])) as Secrets;
+  return Object.fromEntries(names.map(([key, name]) => [key, env[name]])) as Pick<Secrets, K>;
 }
 
 /** The non-secret settings that come from the environment. */
