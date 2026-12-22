@@ -21,6 +21,7 @@ import type { RunState } from "./runstate.ts";
 import type { SonarClient } from "./sonar.ts";
 import type { StepLog } from "./steps.ts";
 import type { BacklogSource } from "./supervisor.ts";
+import { readItemUsage } from "./tirion-usage.ts";
 
 /** The directory of the morning reports, committed to the crew's repository. */
 export const REPORTS_DIR = "reports";
@@ -48,6 +49,8 @@ export interface ReporterOptions {
   readonly dir: string;
   /** Directory of the run logs, `runs` in production. */
   readonly runsDir: string;
+  /** Root of Tirion's evidence, `.nightshift/tirion` in production: the result files of each item. */
+  readonly tirionDir: string;
   readonly ledger: Ledger;
   /** Scans the backlog for what still waits. */
   readonly scout: BacklogSource;
@@ -151,6 +154,7 @@ export class Reporter {
       ledger: this.#options.ledger.entries(),
       pending,
       ...(quality ? { quality } : {}),
+      usageOf: (item) => readItemUsage(this.#options.tirionDir, item),
       now: this.#now(),
     });
   }

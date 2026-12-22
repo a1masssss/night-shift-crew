@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Issue } from "../src/github.ts";
@@ -15,6 +15,7 @@ import {
 } from "../src/reporter.ts";
 import { RunLog } from "../src/runlog.ts";
 import type { RunState } from "../src/runstate.ts";
+import { itemEvidenceDir } from "../src/tirion-usage.ts";
 import { ITEM } from "./fakes.ts";
 import { fakeClock, tempDir } from "./helpers.ts";
 
@@ -71,6 +72,19 @@ function fakeGitHub(open: Issue[] = []) {
   return { github, calls, open };
 }
 
+/** Leaves a file in the evidence of an item, as a Tirion run under `dir` would. */
+function leaveEvidence(dir: string, item: string, name: string, text: string): void {
+  const evidence = itemEvidenceDir(join(dir, "tirion"), item);
+  mkdirSync(evidence, { recursive: true });
+  writeFileSync(join(evidence, name), text);
+}
+
+/** The result file of a Tirion run that used these tokens. */
+function resultOf(inputTokens: number, outputTokens: number): string {
+  const turn = { input_tokens: inputTokens, output_tokens: outputTokens };
+  return JSON.stringify({ session_id: "sess_abc1", exit_code: 0, usage: { turn } });
+}
+
 /** A Reporter on a ledger and a run log in a temporary directory, and fakes for the rest. */
 function setup(t: TestContext, options: Partial<ReporterOptions> = {}) {
   const dir = tempDir(t);
@@ -82,6 +96,7 @@ function setup(t: TestContext, options: Partial<ReporterOptions> = {}) {
   const reporter = new Reporter({
     dir: join(dir, "reports"),
     runsDir: join(dir, "runs"),
+    tirionDir: join(dir, "tirion"),
     ledger,
     scout: { backlog: async () => ({ items: [ITEM], failures: [] }) },
     sonar: fakeSonar([12, 9], ["81.4", "83"]).sonar,
@@ -169,6 +184,28 @@ test("the report is written from the ledger, the log, the backlog and SonarQube,
   ]);
 });
 
+test("the report states what Tirion used from the result files of each item", async (t) => {
+  const { dir, reporter, ledger } = setup(t);
+  ledger.record({ item: "sonar-1", outcome: "merged", title: "Remove the unused variable" });
+  ledger.record({ item: ITEM.id, outcome: "needs-human", reason: "Not green" });
+  ledger.record({ item: "dep-1", outcome: "failed", reason: "The gate step failed" });
+  leaveEvidence(dir, "sonar-1", "round-0-1.result.json", resultOf(1200, 340));
+  leaveEvidence(dir, "sonar-1", "round-1-1.result.json", resultOf(800, 60));
+  leaveEvidence(dir, "sonar-1", "round-0-1.session.json", resultOf(7, 7));
+  leaveEvidence(dir, ITEM.id, "round-0-1.result.json", resultOf(50, 5));
+  leaveEvidence(dir, ITEM.id, "round-0-2.result.json", "cut sho");
+
+  const report = readFileSync(await reporter.write(RUN), "utf8");
+
+  assert.deepEqual(report.match(/- Tirion usage: [^\n]+/g), [
+    "- Tirion usage: 3 runs, 2050 input tokens, 405 output tokens (1 result file unreadable)",
+    "- Tirion usage: 2 runs, 2000 input tokens, 400 output tokens",
+    "- Tirion usage: 1 run, 50 input tokens, 5 output tokens (1 result file unreadable)",
+    // No Tirion run of this item left a result file.
+    "- Tirion usage: 0 runs, 0 input tokens, 0 output tokens",
+  ]);
+});
+
 test("a report is written from the facts alone when the agent, the scan and SonarQube fail", async (t) => {
   const { reporter, events } = setup(t, {
     narrator: async () => {
@@ -201,6 +238,7 @@ test("a report with no agent, publisher or log is still a file", async (t) => {
   const reporter = new Reporter({
     dir,
     runsDir: dir,
+    tirionDir: join(dir, "tirion"),
     ledger: new Ledger({ path: join(dir, "ledger.jsonl") }),
     scout: { backlog: async () => ({ items: [ITEM], failures: [] }) },
     sonar: fakeSonar([4], ["70"]).sonar,

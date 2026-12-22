@@ -4,6 +4,14 @@ import type { BacklogItem } from "./item.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
 import type { RunEvent, RunLogEntry } from "./runlog.ts";
 import type { RunState } from "./runstate.ts";
+import {
+  formatUsage,
+  NO_USAGE,
+  sumUsage,
+  type TirionUsage,
+  type UsageReader,
+  usageOf,
+} from "./tirion-usage.ts";
 
 /** The run log event that carries a reading of the project's quality. */
 export const QUALITY_EVENT: RunEvent = "quality.measured";
@@ -35,6 +43,8 @@ export interface ReportInput {
   readonly pending: readonly BacklogItem[];
   /** The quality now. Without it the last reading in the run log stands for the end of the shift. */
   readonly quality?: Quality;
+  /** Reads what Tirion used for an item. Without it no item used anything. */
+  readonly usageOf?: UsageReader;
   readonly now: Date;
 }
 
@@ -54,6 +64,10 @@ export interface ReportFacts {
   readonly durations: ReadonlyMap<string, number>;
   /** The sum of the durations above, in milliseconds. */
   readonly durationTotalMs: number;
+  /** The Tirion runs and tokens of each item below, by its id. */
+  readonly usage: ReadonlyMap<string, TirionUsage>;
+  /** The sum of the usages above. */
+  readonly usageTotal: TirionUsage;
   /** `run.resumed` events: the restarts the run survived. */
   readonly restarts: number;
   /** `human.input.requested` events; an unattended run has none. */
@@ -150,6 +164,10 @@ export function collectFacts(input: ReportInput): ReportFacts {
     itemDurations(entries),
     finished.map((entry) => entry.item),
   );
+  const usage = usageOf(
+    finished.map((entry) => entry.item),
+    input.usageOf ?? (() => NO_USAGE),
+  );
   return {
     date: reportDate(run),
     runId: run.runId,
@@ -158,6 +176,8 @@ export function collectFacts(input: ReportInput): ReportFacts {
     hoursWorked: Math.round((workedMs(entries) / HOUR_MS) * 10) / 10,
     durations,
     durationTotalMs: totalDuration(durations),
+    usage,
+    usageTotal: sumUsage(usage.values()),
     restarts: count("run.resumed"),
     humanInputs: count("human.input.requested"),
     merged: ended("merged"),
@@ -204,6 +224,11 @@ function tookLine(entry: LedgerEntry, durations: ReportFacts["durations"]): stri
   return ms === undefined ? [] : [`- Time taken: ${formatDuration(ms)}`];
 }
 
+/** The Tirion runs and tokens of the item; an item the facts hold no usage of used nothing. */
+function usageLine(entry: LedgerEntry, usage: ReportFacts["usage"]): string {
+  return `- Tirion usage: ${formatUsage(usage.get(entry.item) ?? NO_USAGE)}`;
+}
+
 function heading(entry: LedgerEntry): string {
   return `### ${oneLine(entry.title ?? "") || entry.item}`;
 }
@@ -213,26 +238,28 @@ function gateOf(entry: LedgerEntry): string | undefined {
   return typeof gate === "string" ? gate : undefined;
 }
 
-function mergedItem(entry: LedgerEntry, durations: ReportFacts["durations"]): string {
+function mergedItem(entry: LedgerEntry, facts: ReportFacts): string {
   return [
     heading(entry),
     "",
     ...line("Pull request", entry.pr),
     itemLine(entry),
-    ...tookLine(entry, durations),
+    ...tookLine(entry, facts.durations),
     ...line("SonarQube gate", gateOf(entry)),
+    usageLine(entry, facts.usage),
     ...quoted("What changed", entry.summary),
   ].join("\n");
 }
 
-function unfinishedItem(entry: LedgerEntry, durations: ReportFacts["durations"]): string {
+function unfinishedItem(entry: LedgerEntry, facts: ReportFacts): string {
   return [
     heading(entry),
     "",
     itemLine(entry),
-    ...tookLine(entry, durations),
+    ...tookLine(entry, facts.durations),
     ...line("Pull request", entry.pr),
     ...line("Reason", entry.reason),
+    usageLine(entry, facts.usage),
     ...quoted("Last error", entry.lastError),
   ].join("\n");
 }
@@ -250,6 +277,7 @@ function headline(facts: ReportFacts): string {
     `- Left for a human: ${facts.needsHuman.length}`,
     `- Hours worked: ${facts.hoursWorked.toFixed(1)}`,
     `- Time on items: ${formatDuration(facts.durationTotalMs)}`,
+    `- Tirion usage: ${formatUsage(facts.usageTotal)}`,
     `- Restarts survived: ${facts.restarts}`,
     `- Human input requested: ${facts.humanInputs}`,
   ].join("\n");
@@ -273,9 +301,9 @@ function qualityTable(quality: ReportFacts["quality"]): string {
 
 /** The sections of a report that are facts alone: what the Reporter agent is given to read. */
 export function renderFacts(facts: ReportFacts): string {
-  const merged = facts.merged.map((entry) => mergedItem(entry, facts.durations));
+  const merged = facts.merged.map((entry) => mergedItem(entry, facts));
   const unfinished = (entries: readonly LedgerEntry[]) =>
-    entries.map((entry) => unfinishedItem(entry, facts.durations));
+    entries.map((entry) => unfinishedItem(entry, facts));
   return [
     headline(facts),
     section("Merged", merged, "Nothing was merged."),
