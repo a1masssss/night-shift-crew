@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AgentWorkflowCheckpoint,
@@ -6,6 +6,7 @@ import type {
   AgentWorkflowStreamEventHandler,
   JsonValue,
 } from "@future-agi/omega-core";
+import { writeFileAtomic } from "./atomic.ts";
 import { isMissingFile, isRecord } from "./jsonl.ts";
 
 const SUFFIX = ".json";
@@ -109,12 +110,7 @@ export class CheckpointStore {
   /** Atomically replaces the item's checkpoint file and returns what was written. */
   save(record: Omit<StoredCheckpoint, "savedAt">): StoredCheckpoint {
     const stored: StoredCheckpoint = { ...record, savedAt: this.#now().toISOString() };
-    const path = this.pathFor(stored.item);
-    const tmp = `${path}.tmp`;
-    mkdirSync(this.dir, { recursive: true });
-    // Flushed to disk before the rename, so the name never points at unwritten data.
-    writeFileSync(tmp, `${JSON.stringify(stored)}\n`, { flush: true });
-    renameSync(tmp, path);
+    writeFileAtomic(this.pathFor(stored.item), `${JSON.stringify(stored)}\n`);
     return stored;
   }
 
