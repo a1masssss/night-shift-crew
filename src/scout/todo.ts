@@ -60,7 +60,11 @@ export function todoComment(file: string, line: number, text: string): TodoComme
     file,
     line,
     marker: match[2] as TodoMarker,
-    text: (match[3] ?? "").replace(/\s*(\*\/|-->)\s*$/, "").trim(),
+    // The space is trimmed outside the pattern, so the pattern has no run to retry.
+    text: (match[3] ?? "")
+      .trimEnd()
+      .replace(/(?:\*\/|-->)$/, "")
+      .trim(),
     source: text.trim().slice(0, SOURCE_CHARS),
   };
 }

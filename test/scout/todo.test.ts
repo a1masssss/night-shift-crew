@@ -90,6 +90,53 @@ test("a long run of space before text that cannot match is still read right", ()
   assert.equal(todoComment("src/a.ts", 1, `// TODO${space}`)?.text, "");
 });
 
+test("the closer of a comment and the space around it are no part of its text", () => {
+  const cases: readonly (readonly [line: string, text: string | undefined])[] = [
+    ["/* TODO: tidy up */", "tidy up"],
+    ["/* TODO: tidy up*/", "tidy up"],
+    ["/* TODO: tidy up \t  */ \t ", "tidy up"],
+    ["<!-- TODO: add a title-->", "add a title"],
+    ["<!-- TODO: add a title  -->  ", "add a title"],
+    ["/* TODO: a \t  b  */", "a \t  b"],
+    ["/* TODO: tidy up\u00a0*/\ufeff", "tidy up"],
+    ["// TODO: tidy up   ", "tidy up"],
+    ["/* TODO */", ""],
+    ["/* TODO: */", ""],
+    // The dashes of the closer are skipped as punctuation before the text, so its `>` is left.
+    ["<!-- TODO -->", ">"],
+    // Only the last closer goes.
+    ["/* TODO: a */ */", "a */"],
+    ["/* TODO: a */-->", "a */"],
+    ["<!-- TODO: a -->*/", "a -->"],
+    // A closer that does not end the line stays.
+    ["/* TODO: a */ b", "a */ b"],
+    ["<!-- TODO: a --> b", "a --> b"],
+    // What only resembles a closer stays.
+    ["// TODO: a * /", "a * /"],
+    ["// TODO: a ->", "a ->"],
+    ["// TODO: a /*", "a /*"],
+    ["", undefined],
+    ["const x = 1; */", undefined],
+  ];
+
+  for (const [line, text] of cases) {
+    assert.equal(todoComment("src/a.ts", 1, line)?.text, text, JSON.stringify(line));
+  }
+});
+
+test("a long run of space in the text of a comment is read in linear time", () => {
+  const space = " ".repeat(50_000);
+  const text = (line: string) => todoComment("src/a.ts", 1, line)?.text;
+  const started = performance.now();
+
+  assert.equal(text(`// TODO: x${space}y`), `x${space}y`);
+  assert.equal(text(`// TODO: x${space}`), "x");
+  assert.equal(text(`/* TODO: x${space}*/${space}`), "x");
+  assert.equal(text(`/* TODO: x${space}* /`), `x${space}* /`);
+
+  assert.ok(performance.now() - started < 1_000);
+});
+
 test("a comment keeps its line of the file, cut when it is long", () => {
   const comment = todoComment("src/a.ts", 3, `   // TODO: ${"x".repeat(400)}  `);
 
