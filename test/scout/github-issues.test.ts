@@ -6,6 +6,7 @@ import { isBacklogItem } from "../../src/item.ts";
 import {
   githubIssueItem,
   githubIssuesSource,
+  isNeedsHuman,
   NIGHT_SHIFT_LABEL,
 } from "../../src/scout/github-issues.ts";
 
@@ -83,4 +84,47 @@ test("an issue the crew left for a human is not queued again", async () => {
     ["github-issue-15"],
   );
   assert.deepEqual(asked, ["crew"]);
+});
+
+test("an issue labelled needs-human is skipped without a ledger to say so", async () => {
+  const { github, asked } = fakeGitHub([{ ...ISSUE, labels: ["needs-human"] }]);
+
+  assert.deepEqual(await githubIssuesSource({ github }).collect(), []);
+  assert.deepEqual(asked, [NIGHT_SHIFT_LABEL]);
+});
+
+test("an issue with no labels or only other labels is queued as it is", async () => {
+  const kept: Issue[] = [
+    { ...ISSUE, labels: [] },
+    { ...ISSUE, number: 15, labels: ["bug"] },
+    { ...ISSUE, number: 16, labels: ["needs-human-review"] },
+  ];
+  const { github } = fakeGitHub(kept);
+
+  assert.deepEqual(await githubIssuesSource({ github }).collect(), kept.map(githubIssueItem));
+});
+
+test("of several issues only those labelled needs-human are left out, the rest in order", async () => {
+  const { github } = fakeGitHub([
+    { ...ISSUE, labels: [] },
+    { ...ISSUE, number: 15, labels: [NEEDS_HUMAN_LABEL, "bug"] },
+    { ...ISSUE, number: 16, labels: ["bug"] },
+  ]);
+
+  const items = await githubIssuesSource({ github }).collect();
+
+  assert.deepEqual(
+    items.map((item) => item.id),
+    ["github-issue-12", "github-issue-16"],
+  );
+});
+
+test("the needs-human label is matched whole, whatever its case", async () => {
+  const { github } = fakeGitHub([{ ...ISSUE, labels: ["night-shift", "Needs-Human"] }]);
+
+  assert.deepEqual(await githubIssuesSource({ github }).collect(), []);
+  assert.equal(isNeedsHuman({ labels: ["NEEDS-HUMAN"] }), true);
+  assert.equal(isNeedsHuman({ labels: ["bug", NEEDS_HUMAN_LABEL] }), true);
+  assert.equal(isNeedsHuman({ labels: [] }), false);
+  assert.equal(isNeedsHuman({ labels: ["needs-human-review", "not-needs-human"] }), false);
 });
