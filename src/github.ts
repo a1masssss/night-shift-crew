@@ -1,0 +1,235 @@
+import {
+  asRecord,
+  asRecords,
+  asString,
+  type Fetch,
+  HttpError,
+  JsonApi,
+  type Sleep,
+} from "./http.ts";
+import type { BacklogItem } from "./item.ts";
+
+export const GITHUB_API_URL = "https://api.github.com";
+
+export interface PullRequest {
+  readonly number: number;
+  /** The page of the pull request. */
+  readonly url: string;
+  readonly state: "open" | "closed";
+  readonly merged: boolean;
+  /** The branch the pull request is from. */
+  readonly branch: string;
+  /** The commit at the head of that branch. */
+  readonly headSha: string;
+}
+
+export type CheckState = "pending" | "passed" | "failed";
+
+/** One check run or commit status of a commit. */
+export interface Check {
+  readonly name: string;
+  readonly state: CheckState;
+  /** GitHub's own word for the result, such as `failure` or `in_progress`. */
+  readonly result: string;
+  readonly url?: string;
+}
+
+export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
+export interface MergeOutcome {
+  readonly merged: boolean;
+  /** GitHub's answer, the reason when the pull request was not merged. */
+  readonly message: string;
+}
+
+export interface NewPullRequest {
+  readonly branch: string;
+  /** The branch the pull request is against. */
+  readonly base: string;
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface GitHubClientOptions {
+  /** The repository, as `owner/name`. */
+  readonly repo: string;
+  /** `GITHUB_TOKEN`. */
+  readonly token: string;
+  /** @default "https://api.github.com" */
+  readonly baseUrl?: string;
+  readonly fetch?: Fetch;
+  readonly sleep?: Sleep;
+}
+
+const PAGE = { per_page: 100 };
+
+/** A check run concluded one of these ways did not fail. */
+const PASSED_CONCLUSIONS = ["success", "neutral", "skipped"];
+
+function pullRequestOf(value: unknown): PullRequest {
+  const pr = asRecord(value);
+  const head = asRecord(pr.head);
+  if (typeof pr.number !== "number") throw new Error("GitHub answered without a pull request");
+  return {
+    number: pr.number,
+    url: asString(pr.html_url),
+    state: pr.state === "open" ? "open" : "closed",
+    // The list of pull requests has `merged_at` only.
+    merged: pr.merged === true || typeof pr.merged_at === "string",
+    branch: asString(head.ref),
+    headSha: asString(head.sha),
+  };
+}
+
+function urlOf(value: unknown): { url?: string } {
+  const url = asString(value);
+  return url === "" ? {} : { url };
+}
+
+function checkRunOf(run: Record<string, unknown>): Check {
+  const conclusion = asString(run.conclusion);
+  if (run.status !== "completed") {
+    return { name: asString(run.name), state: "pending", result: asString(run.status) };
+  }
+  return {
+    name: asString(run.name),
+    state: PASSED_CONCLUSIONS.includes(conclusion) ? "passed" : "failed",
+    result: conclusion,
+    ...urlOf(run.html_url),
+  };
+}
+
+const STATUS_STATES: Record<string, CheckState> = { success: "passed", pending: "pending" };
+
+function commitStatusOf(status: Record<string, unknown>): Check {
+  const result = asString(status.state);
+  return {
+    name: asString(status.context),
+    state: STATUS_STATES[result] ?? "failed",
+    result,
+    ...urlOf(status.target_url),
+  };
+}
+
+/** The GitHub REST API of one repository: pull requests, checks, merges and labels. */
+export class GitHubClient {
+  readonly #api: JsonApi;
+  readonly #repo: string;
+  readonly #owner: string;
+
+  constructor(options: GitHubClientOptions) {
+    this.#repo = `/repos/${options.repo}`;
+    this.#owner = options.repo.split("/")[0] ?? "";
+    this.#api = new JsonApi({
+      name: "GitHub",
+      baseUrl: options.baseUrl ?? GITHUB_API_URL,
+      headers: {
+        Authorization: `Bearer ${options.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "night-shift-crew",
+      },
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.sleep ? { sleep: options.sleep } : {}),
+    });
+  }
+
+  /**
+   * The pull request of a branch: the open one, or else the one that was merged. A pull request
+   * that was closed without a merge is not found, so the branch can get a new one.
+   */
+  async findPullRequest(branch: string): Promise<PullRequest | undefined> {
+    const body = await this.#api.get(`${this.#repo}/pulls`, {
+      head: `${this.#owner}:${branch}`,
+      state: "all",
+      ...PAGE,
+    });
+    const found = asRecords(body).map(pullRequestOf);
+    return found.find((pr) => pr.state === "open") ?? found.find((pr) => pr.merged);
+  }
+
+  async getPullRequest(number: number): Promise<PullRequest> {
+    return pullRequestOf(await this.#api.get(`${this.#repo}/pulls/${number}`));
+  }
+
+  async createPullRequest(request: NewPullRequest): Promise<PullRequest> {
+    const body = await this.#api.send("POST", `${this.#repo}/pulls`, {
+      title: request.title,
+      head: request.branch,
+      base: request.base,
+      body: request.body,
+    });
+    return pullRequestOf(body);
+  }
+
+  /** The check runs and the commit statuses of a commit. */
+  async checks(sha: string): Promise<Check[]> {
+    const commit = `${this.#repo}/commits/${sha}`;
+    const [runs, statuses] = await Promise.all([
+      this.#api.get(`${commit}/check-runs`, PAGE),
+      this.#api.get(`${commit}/status`, PAGE),
+    ]);
+    return [
+      ...asRecords(asRecord(runs).check_runs).map(checkRunOf),
+      ...asRecords(asRecord(statuses).statuses).map(commitStatusOf),
+    ];
+  }
+
+  /**
+   * Merges the pull request if its head is still `sha`. A pull request GitHub will not merge
+   * (not mergeable, or its head moved) is an outcome with `merged: false`, not an error.
+   */
+  async mergePullRequest(number: number, sha: string, method: MergeMethod): Promise<MergeOutcome> {
+    try {
+      const body = asRecord(
+        await this.#api.send("PUT", `${this.#repo}/pulls/${number}/merge`, {
+          sha,
+          merge_method: method,
+        }),
+      );
+      return { merged: body.merged === true, message: asString(body.message) };
+    } catch (error) {
+      if (error instanceof HttpError && [405, 409].includes(error.status)) {
+        return { merged: false, message: error.message };
+      }
+      throw error;
+    }
+  }
+
+  async closePullRequest(number: number): Promise<void> {
+    await this.#api.send("PATCH", `${this.#repo}/pulls/${number}`, { state: "closed" });
+  }
+
+  /** Adds labels to an issue or a pull request. A label it has already stays as it is. */
+  async addLabels(number: number, labels: readonly string[]): Promise<void> {
+    await this.#api.send("POST", `${this.#repo}/issues/${number}/labels`, { labels: [...labels] });
+  }
+
+  /** The text of the comments on an issue or a pull request, the first hundred. */
+  async comments(number: number): Promise<string[]> {
+    const body = await this.#api.get(`${this.#repo}/issues/${number}/comments`, PAGE);
+    return asRecords(body).map((comment) => asString(comment.body));
+  }
+
+  async comment(number: number, body: string): Promise<void> {
+    await this.#api.send("POST", `${this.#repo}/issues/${number}/comments`, { body });
+  }
+}
+
+/** The work source of GitHub issues, as named in the configuration. */
+export const GITHUB_ISSUES_SOURCE = "github-issues";
+
+const ISSUE_ITEM_ID = /^github-issue-(\d+)$/;
+
+/** The backlog item id of a GitHub issue. */
+export function githubIssueItemId(issue: number): string {
+  return `github-issue-${issue}`;
+}
+
+/** The number of the GitHub issue an item was made from; undefined for any other item. */
+export function githubIssueNumber(item: BacklogItem): number | undefined {
+  const match = item.source === GITHUB_ISSUES_SOURCE ? ISSUE_ITEM_ID.exec(item.id) : null;
+  return match ? Number(match[1]) : undefined;
+}

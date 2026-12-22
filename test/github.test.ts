@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  GITHUB_ISSUES_SOURCE,
+  GitHubClient,
+  githubIssueItemId,
+  githubIssueNumber,
+} from "../src/github.ts";
+import { type FakeReply, fakeFetch } from "./helpers.ts";
+
+const REPO = "https://api.github.com/repos/acme/app";
+
+function client(routes: Record<string, FakeReply | readonly FakeReply[]>) {
+  const { fetch, requests } = fakeFetch(routes);
+  const github = new GitHubClient({
+    repo: "acme/app",
+    token: "credential",
+    fetch,
+    sleep: async () => {},
+  });
+  return { github, requests };
+}
+
+function apiPr(number: number, fields: Record<string, unknown> = {}) {
+  return {
+    number,
+    html_url: `https://github.com/acme/app/pull/${number}`,
+    state: "open",
+    merged_at: null,
+    head: { ref: "night/todo-1", sha: `sha${number}` },
+    ...fields,
+  };
+}
+
+const OPEN = {
+  number: 7,
+  url: "https://github.com/acme/app/pull/7",
+  state: "open",
+  merged: false,
+  branch: "night/todo-1",
+  headSha: "sha7",
+};
+
+test("the pull request of a branch is looked up by its head, with the credential", async () => {
+  const { github, requests } = client({ "/pulls?": { json: [apiPr(7)] } });
+
+  assert.deepEqual(await github.findPullRequest("night/todo-1"), OPEN);
+  assert.deepEqual(requests, [
+    {
+      method: "GET",
+      url: `${REPO}/pulls?head=acme%3Anight%2Ftodo-1&state=all&per_page=100`,
+      headers: {
+        Authorization: "Bearer credential",
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "night-shift-crew",
+      },
+    },
+  ]);
+});
+
+test("an open pull request wins over a merged one, and a closed one does not count", async () => {
+  const closed = apiPr(5, { state: "closed" });
+  const merged = apiPr(6, { state: "closed", merged_at: "2026-12-22T21:00:00Z" });
+  const both = client({ "/pulls?": { json: [closed, merged, apiPr(7)] } });
+  const past = client({ "/pulls?": { json: [closed, merged] } });
+  const none = client({ "/pulls?": { json: [closed] } });
+
+  assert.equal((await both.github.findPullRequest("night/todo-1"))?.number, 7);
+  assert.deepEqual(await past.github.findPullRequest("night/todo-1"), {
+    ...OPEN,
+    number: 6,
+    url: "https://github.com/acme/app/pull/6",
+    state: "closed",
+    merged: true,
+    headSha: "sha6",
+  });
+  assert.equal(await none.github.findPullRequest("night/todo-1"), undefined);
+});
+
+test("one pull request is read by its number", async () => {
+  const { github } = client({
+    "/pulls/7": { json: apiPr(7, { state: "closed", merged: true }) },
+    "/pulls/8": { json: { message: "odd" } },
+  });
+
+  assert.deepEqual(await github.getPullRequest(7), { ...OPEN, state: "closed", merged: true });
+  await assert.rejects(github.getPullRequest(8), /GitHub answered without a pull request/);
+});
+
+test("a pull request is created from the branch against the base", async () => {
+  const { github, requests } = client({ "POST ": { status: 201, json: apiPr(7) } });
+
+  const created = await github.createPullRequest({
+    branch: "night/todo-1",
+    base: "main",
+    title: "Handle the empty list",
+    body: "The brief.",
+  });
+
+  assert.deepEqual(created, OPEN);
+  assert.equal(requests[0]?.url, `${REPO}/pulls`);
+  assert.deepEqual(requests[0]?.body, {
+    title: "Handle the empty list",
+    head: "night/todo-1",
+    base: "main",
+    body: "The brief.",
+  });
+});
+
+test("the checks of a commit are its check runs and its commit statuses", async () => {
+  const run = (name: string, status: string, conclusion: string | null) => ({
+    name,
+    status,
+    conclusion,
+    html_url: `https://github.com/acme/app/runs/${name}`,
+  });
+  const { github, requests } = client({
+    "/check-runs": {
+      json: {
+        check_runs: [
+          run("check", "completed", "success"),
+          run("docs", "completed", "skipped"),
+          run("scan", "in_progress", null),
+          run("lint", "completed", "failure"),
+          run("old", "completed", "cancelled"),
+        ],
+      },
+    },
+    "/status": {
+      json: {
+        state: "failure",
+        statuses: [
+          { context: "sonar", state: "success", target_url: "https://sonarcloud.io/x" },
+          { context: "deploy", state: "pending" },
+          { context: "legacy", state: "error" },
+        ],
+      },
+    },
+  });
+
+  assert.deepEqual(await github.checks("abc1234"), [
+    {
+      name: "check",
+      state: "passed",
+      result: "success",
+      url: "https://github.com/acme/app/runs/check",
+    },
+    {
+      name: "docs",
+      state: "passed",
+      result: "skipped",
+      url: "https://github.com/acme/app/runs/docs",
+    },
+    { name: "scan", state: "pending", result: "in_progress" },
+    {
+      name: "lint",
+      state: "failed",
+      result: "failure",
+      url: "https://github.com/acme/app/runs/lint",
+    },
+    {
+      name: "old",
+      state: "failed",
+      result: "cancelled",
+      url: "https://github.com/acme/app/runs/old",
+    },
+    { name: "sonar", state: "passed", result: "success", url: "https://sonarcloud.io/x" },
+    { name: "deploy", state: "pending", result: "pending" },
+    { name: "legacy", state: "failed", result: "error" },
+  ]);
+  assert.deepEqual(requests.map((request) => request.url).sort(), [
+    `${REPO}/commits/abc1234/check-runs?per_page=100`,
+    `${REPO}/commits/abc1234/status?per_page=100`,
+  ]);
+});
+
+test("a commit with no checks has none", async () => {
+  const { github } = client({ "/check-runs": { json: {} }, "/status": { json: {} } });
+
+  assert.deepEqual(await github.checks("abc1234"), []);
+});
+
+test("a merge names the commit it merges", async () => {
+  const { github, requests } = client({
+    "PUT ": { json: { sha: "m1", merged: true, message: "Pull Request successfully merged" } },
+  });
+
+  assert.deepEqual(await github.mergePullRequest(7, "sha7", "squash"), {
+    merged: true,
+    message: "Pull Request successfully merged",
+  });
+  assert.equal(requests[0]?.url, `${REPO}/pulls/7/merge`);
+  assert.deepEqual(requests[0]?.body, { sha: "sha7", merge_method: "squash" });
+});
+
+test("a pull request GitHub will not merge is an outcome, any other failure an error", async () => {
+  const blocked = client({
+    "PUT ": { status: 405, json: { message: "Pull Request is not mergeable" } },
+  });
+  const moved = client({
+    "PUT ": { status: 409, json: { message: "Head branch was modified. Review and try again." } },
+  });
+  const down = client({ "PUT ": { status: 500, text: "oops" } });
+
+  assert.deepEqual(await blocked.github.mergePullRequest(7, "sha7", "merge"), {
+    merged: false,
+    message: "GitHub PUT /repos/acme/app/pulls/7/merge failed: 405 Pull Request is not mergeable",
+  });
+  assert.match(
+    (await moved.github.mergePullRequest(7, "sha7", "rebase")).message,
+    /409 Head branch/,
+  );
+  await assert.rejects(down.github.mergePullRequest(7, "sha7", "squash"), /500 oops/);
+});
+
+test("closing, labelling and commenting go to the pull request as an issue", async () => {
+  const { github, requests } = client({
+    "PATCH ": { json: apiPr(7, { state: "closed" }) },
+    "/labels": { json: [{ name: "needs-human" }] },
+    "GET https://api.github.com/repos/acme/app/issues/7/comments": {
+      json: [{ body: "first" }, { id: 2 }],
+    },
+    "POST https://api.github.com/repos/acme/app/issues/7/comments": { status: 201, json: {} },
+  });
+
+  await github.closePullRequest(7);
+  await github.addLabels(7, ["needs-human"]);
+  const comments = await github.comments(7);
+  await github.comment(7, "Left for a human.");
+
+  assert.deepEqual(comments, ["first", ""]);
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [
+      ["PATCH", `${REPO}/pulls/7`, { state: "closed" }],
+      ["POST", `${REPO}/issues/7/labels`, { labels: ["needs-human"] }],
+      ["GET", `${REPO}/issues/7/comments?per_page=100`, undefined],
+      ["POST", `${REPO}/issues/7/comments`, { body: "Left for a human." }],
+    ],
+  );
+});
+
+test("an item made from a GitHub issue knows its issue number", () => {
+  const item = { source: GITHUB_ISSUES_SOURCE, title: "t", detail: "", priority: 1 };
+
+  assert.equal(githubIssueItemId(42), "github-issue-42");
+  assert.equal(githubIssueNumber({ ...item, id: githubIssueItemId(42) }), 42);
+  assert.equal(githubIssueNumber({ ...item, id: "github-issue-x" }), undefined);
+  assert.equal(githubIssueNumber({ ...item, source: "todo", id: "github-issue-42" }), undefined);
+});
