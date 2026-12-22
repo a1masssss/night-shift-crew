@@ -225,6 +225,8 @@ export function createCrew(setup: CrewSetup): Crew {
       repoPath: repo,
       worktreesDir: worktreesDirOf(join(repo, STATE_DIR)),
       run,
+      warn: (error) =>
+        setup.log("worktree.cleanup.failed", { role: "supervisor", detail: { error } }),
     }),
     gatekeeper: createGatekeeper({
       config,

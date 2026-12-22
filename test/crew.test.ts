@@ -210,6 +210,45 @@ test("what an item taught is kept under the state directory", async (t) => {
   );
 });
 
+test("what the cleanup of a finished item cannot remove is in the run log", async (t) => {
+  const dir = tempDir(t);
+  const logged: { event: RunEvent; detail: unknown }[] = [];
+  const world = new FakeWorld(dir);
+  const crew = createCrew({
+    config: configFor(join(dir, "repo")),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    log: (event, fields) => void logged.push({ event, detail: fields.detail }),
+    providers: [world.model],
+    coder: world.coder,
+    fetch: fakeFetch({}).fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    // The local checks never pass, and git keeps the branch of the item that is given up.
+    run: async (command, args) => {
+      const refused = command === "npm" || args.includes("-D");
+      return { exitCode: refused ? 1 : 0, stdout: "", stderr: "no" };
+    },
+  });
+  t.after(() => crew.dispose());
+
+  const result = await crew.runItem(ITEM, new AbortController().signal);
+
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.deepEqual(crew.ledger.entries(), [result.entry]);
+  assert.deepEqual(logged.slice(-2), [
+    {
+      event: "worktree.cleanup.failed",
+      detail: { error: "git branch -D failed for night/todo-1: no" },
+    },
+    { event: "item.finished", detail: { outcome: "needs-human" } },
+  ]);
+});
+
 test("by default the crew is on the configured model, Tirion and a sandbox of the checkout", async (t) => {
   const dir = tempDir(t);
   const before = { ...process.env };

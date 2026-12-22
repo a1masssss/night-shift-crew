@@ -63,7 +63,10 @@ export function itemSlug(id: string): string {
   return [...words, hash].join("-");
 }
 
+/** What the name of every branch of the crew starts with. */
+export const BRANCH_PREFIX = "night/";
+
 /** The branch an item is implemented on. */
 export function itemBranch(id: string): string {
-  return `night/${itemSlug(id)}`;
+  return `${BRANCH_PREFIX}${itemSlug(id)}`;
 }

@@ -6,6 +6,7 @@ import type { Sandbox, SandboxRunCommand } from "@future-agi/omega-core";
 import {
   type CommandResult,
   GitWorkspace,
+  itemWorkspace,
   outputTail,
   sandboxCommandRunner,
   worktreesDirOf,
@@ -35,11 +36,13 @@ function fakeGit(rules: Record<string, CommandResult>, files: readonly string[] 
   const calls: string[] = [];
   const cwds: string[] = [];
   const removed: string[] = [];
+  const warnings: string[] = [];
   const workspace = new GitWorkspace({
     repoPath: "/repo",
     worktreesDir: WORKTREES,
     removeDir: (path) => void removed.push(path),
     exists: (path) => files.includes(path),
+    warn: (message) => void warnings.push(message),
     run: async (command, args, options) => {
       const line = [command, ...args].join(" ");
       calls.push(line);
@@ -48,8 +51,16 @@ function fakeGit(rules: Record<string, CommandResult>, files: readonly string[] 
       return rule === undefined ? OK : (rules[rule] ?? OK);
     },
   });
-  return { workspace, calls, cwds, removed };
+  return { workspace, calls, cwds, removed, warnings };
 }
+
+/** What a cleanup of the item asks of git, in order, while its branch is there. */
+const CLEANUP = [
+  `git worktree remove --force ${WORKTREE}`,
+  "git worktree prune",
+  "git rev-parse --verify --quiet refs/heads/night/todo-1",
+  "git branch -D night/todo-1",
+];
 
 test("a new item gets a worktree on a new branch from origin/main", async () => {
   const { workspace, calls, cwds, removed } = fakeGit({
@@ -143,30 +154,129 @@ test("a failed install leaves no half-filled node_modules and the item goes on",
   assert.deepEqual(removed, [MODULES]);
 });
 
-test("a merged item's worktree is removed", async () => {
-  const { workspace, calls, removed } = fakeGit({});
+test("a finished item's worktree and local branch are removed by force", async () => {
+  const { workspace, calls, cwds, removed, warnings } = fakeGit({});
 
-  await workspace.release(ITEM, true);
+  await workspace.release(ITEM);
 
-  assert.deepEqual(calls, [`git worktree remove --force ${WORKTREE}`, "git worktree prune"]);
+  // One path and one branch, the item's own: no pattern, and no other name.
+  assert.deepEqual(calls, CLEANUP);
   assert.deepEqual(removed, [WORKTREE]);
+  assert.deepEqual(new Set(cwds), new Set([REPO]));
+  assert.deepEqual(warnings, []);
 });
 
-test("an item that was not merged keeps its worktree and loses its dependencies", async () => {
-  const { workspace, calls, removed } = fakeGit({});
+test("a cleanup that finds the branch gone already asks for nothing more", async () => {
+  const { workspace, calls, removed, warnings } = fakeGit({
+    "worktree remove": FAIL,
+    "rev-parse": { ...OK, exitCode: 1 },
+  });
 
-  await workspace.release(ITEM, false);
+  await workspace.release(ITEM);
+  await workspace.release(ITEM);
+
+  // Git refuses to remove a worktree it does not know: that is the state a repeat finds.
+  assert.deepEqual(calls, [...CLEANUP.slice(0, 3), ...CLEANUP.slice(0, 3)]);
+  assert.deepEqual(removed, [WORKTREE, WORKTREE]);
+  assert.deepEqual(warnings, []);
+});
+
+test("a path outside the worktrees directory or a branch of somebody else is refused", async () => {
+  const { workspace, calls, removed, warnings } = fakeGit({});
+  const refused = [
+    { branch: "main", worktree: WORKTREE },
+    { branch: "feature/night/todo-1", worktree: WORKTREE },
+    { branch: "night/", worktree: WORKTREE },
+    { branch: "night/todo-1", worktree: join(WORKTREES, "..", "todo-1") },
+    { branch: "night/todo-1", worktree: join(WORKTREES, "todo-1", "..", "..", "..") },
+    { branch: "night/todo-1", worktree: `${WORKTREES}-old/todo-1` },
+    { branch: "night/todo-1", worktree: WORKTREES },
+    { branch: "night/todo-1", worktree: REPO },
+  ];
+
+  for (const workspaceOfNobody of refused) await workspace.remove(workspaceOfNobody);
 
   assert.deepEqual(calls, []);
-  assert.deepEqual(removed, [MODULES]);
+  assert.deepEqual(removed, []);
+  assert.equal(warnings.length, refused.length);
+  assert.equal(
+    warnings[0],
+    `Refused to remove ${WORKTREE} and branch main: not an item's worktree and branch`,
+  );
 });
 
-test("the worktree path comes from the item id alone", () => {
+test("an item id that climbs out of the worktrees directory is cleaned up inside it", async () => {
+  const { workspace, calls, removed, warnings } = fakeGit({});
+
+  await workspace.release({ ...ITEM, id: "../../etc" });
+
+  const [path = ""] = removed;
+  assert.match(path, /worktrees\/etc-[0-9a-f]{8}$/);
+  assert.equal(path, workspace.pathFor("../../etc"));
+  assert.equal(calls[0], `git worktree remove --force ${path}`);
+  assert.match(String(calls.at(-1)), /^git branch -D night\/etc-[0-9a-f]{8}$/);
+  assert.deepEqual(warnings, []);
+});
+
+test("a branch that git cannot delete is a warning, not an error", async () => {
+  const { workspace, calls, warnings } = fakeGit({ "branch -D": FAIL });
+
+  await workspace.release(ITEM);
+
+  assert.deepEqual(calls, CLEANUP);
+  assert.deepEqual(warnings, ["git branch -D failed for night/todo-1: fatal: no"]);
+});
+
+test("a worktree that git cannot prune is a warning, and the branch is still tried", async () => {
+  const { workspace, calls, removed, warnings } = fakeGit({ "worktree prune": FAIL });
+
+  await workspace.release(ITEM);
+
+  assert.deepEqual(calls, CLEANUP);
+  assert.deepEqual(removed, [WORKTREE]);
+  assert.deepEqual(warnings, [`git worktree prune failed for ${WORKTREE}: fatal: no`]);
+});
+
+test("a cleanup whose commands cannot even be run does not throw", async () => {
+  const warnings: unknown[] = [];
+  const failures: unknown[] = [new Error("spawn git ENOENT"), "no sandbox"];
+  const workspace = new GitWorkspace({
+    repoPath: "/repo",
+    worktreesDir: WORKTREES,
+    removeDir: () => {},
+    warn: (message) => void warnings.push(message),
+    run: async () => {
+      throw failures.shift();
+    },
+  });
+
+  await workspace.release(ITEM);
+
+  assert.deepEqual(warnings, ["spawn git ENOENT", "no sandbox"]);
+});
+
+test("a cleanup with nobody to warn stays silent", async () => {
+  const workspace = new GitWorkspace({
+    repoPath: "/repo",
+    worktreesDir: WORKTREES,
+    removeDir: () => {},
+    run: async () => FAIL,
+  });
+
+  await workspace.release(ITEM);
+  await workspace.remove({ branch: "main", worktree: WORKTREE });
+});
+
+test("the worktree path and the branch come from the item id alone", () => {
   const { workspace } = fakeGit({});
 
   assert.equal(workspace.pathFor("todo-1"), WORKTREE);
   assert.match(workspace.pathFor("../../etc"), /worktrees\/etc-[0-9a-f]{8}$/);
   assert.equal(worktreesDirOf(".nightshift"), join(".nightshift", "worktrees"));
+  assert.deepEqual(itemWorkspace(WORKTREES, "todo-1"), {
+    branch: "night/todo-1",
+    worktree: WORKTREE,
+  });
 });
 
 test("check runs npm run check in the worktree", async () => {
