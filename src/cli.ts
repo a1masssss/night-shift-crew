@@ -42,6 +42,7 @@ import {
   type SupervisorResult,
   stopOnSignals,
 } from "./supervisor.ts";
+import { runVerifyLog } from "./verify-log.ts";
 import type { RunCommand } from "./worktree.ts";
 
 export const EXIT_OK = 0;
@@ -66,6 +67,7 @@ export const USAGE = [
   "  scout   print the backlog and exit",
   "  doctor  check the machine before a shift, changing nothing",
   `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
+  "  verify-log <file>  check every line of a run log against the schema",
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -351,10 +353,30 @@ function history(ctx: CliContext, flags: readonly string[]): number {
   });
 }
 
-/** A command and the flags that may follow its name. */
+/**
+ * `verify-log <file>`: checks every line of a run log against the schema and names the first bad
+ * ones by their line numbers. It only reads the file, and needs no credential.
+ */
+function verifyLog(ctx: CliContext, args: readonly string[]): number {
+  const [file] = args;
+  return runVerifyLog({
+    file: file === undefined || args.length > 1 ? undefined : resolve(ctx.cwd, file),
+    out: ctx.out,
+    err: ctx.err,
+  });
+}
+
+/** A command and what may follow its name. */
 interface Command {
-  readonly run: (ctx: CliContext, flags: readonly string[]) => number | Promise<number>;
+  readonly run: (ctx: CliContext, args: readonly string[]) => number | Promise<number>;
+  /** The flags that may follow. @default none */
   readonly flags?: readonly string[];
+  /** True for a command that takes arguments of its own, such as a file, and checks them itself. */
+  readonly operands?: boolean;
+}
+
+function accepts(command: Command, args: readonly string[]): boolean {
+  return command.operands === true || args.every((arg) => (command.flags ?? []).includes(arg));
 }
 
 const COMMANDS = new Map<string, Command>([
@@ -364,6 +386,7 @@ const COMMANDS = new Map<string, Command>([
   ["scout", { run: scout }],
   ["doctor", { run: doctor }],
   ["history", { run: history, flags: [JSON_FLAG] }],
+  ["verify-log", { run: verifyLog, operands: true }],
 ]);
 
 const HELP = ["help", "--help", "-h"];
@@ -372,7 +395,7 @@ const HELP = ["help", "--help", "-h"];
 export async function main(argv: readonly string[], ctx: CliContext): Promise<number> {
   const [command = "", ...rest] = argv;
   const chosen = COMMANDS.get(command);
-  if (!chosen || !rest.every((flag) => (chosen.flags ?? []).includes(flag))) {
+  if (!chosen || !accepts(chosen, rest)) {
     const help = HELP.includes(command) && rest.length === 0;
     (help ? ctx.out : ctx.err)(USAGE);
     return help ? EXIT_OK : EXIT_USAGE;

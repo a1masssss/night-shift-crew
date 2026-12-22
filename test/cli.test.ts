@@ -748,6 +748,37 @@ test("history lists the runs that have a log under runs/, as lines or with --jso
   assert.match(USAGE, /^ {2}history .*--json/m);
 });
 
+test("verify-log checks a run log against the schema and names its bad lines", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const usage = "Usage: npm run nightshift -- verify-log <file>";
+  const log = new RunLog({ dir: join(dir, "runs"), runId: "night-1", now: fakeClock() });
+  log.append("run.started", { role: "supervisor", detail: { endAt: "2026-12-23T07:00:00.000Z" } });
+  log.append("heartbeat", { role: "supervisor", detail: { beat: 1 } });
+
+  // Without a run, a configuration or a credential; a relative path is one in the checkout.
+  assert.equal(await main(["verify-log", "runs/night-1.jsonl"], context), EXIT_OK);
+  assert.deepEqual(out.splice(0), [`${log.path}: 2 lines checked, all valid.`]);
+
+  log.append("heartbeat");
+  assert.equal(await main(["verify-log", log.path], context), EXIT_FAILED);
+  assert.deepEqual(out.splice(0), [
+    "line 3: role is missing",
+    `${log.path}: 1 bad line among 3 lines checked.`,
+  ]);
+  assert.deepEqual(err, []);
+
+  // Exactly one file follows the command, and it is one that can be read.
+  assert.equal(await main(["verify-log"], context), EXIT_FAILED);
+  assert.equal(await main(["verify-log", log.path, log.path], context), EXIT_FAILED);
+  assert.deepEqual(err.splice(0), [usage, usage]);
+  assert.equal(await main(["verify-log", "runs/night-0.jsonl"], context), EXIT_FAILED);
+  assert.equal(err.length, 1);
+  assert.match(String(err[0]), /^Cannot read the run log .*night-0\.jsonl: ENOENT/);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.match(USAGE, /^ {2}verify-log <file> /m);
+});
+
 test("anything but one known command prints the usage", async (t) => {
   const { context, out, err } = setup(t);
 

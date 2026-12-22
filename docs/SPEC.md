@@ -124,6 +124,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 - `scout`: print the backlog and exit.
 - `doctor`: check the machine before a shift without changing anything: Node.js version, `git` and `tirion` on the `PATH`, the three credentials, read access to the GitHub repository and the SonarQube project, and a clean target checkout. One line per check, non-zero exit when one fails.
 - `history`: list the past runs from every `runs/*.jsonl`, in the order of the file names: one line per run with the run id, the times of its first and last log line, hours alive, restarts, and items merged, failed and left for a human. With `--json`: one JSON array with the keys `runId`, `startedAt`, `endedAt`, `hoursAlive`, `restarts`, `merged`, `failed`, `needsHuman`. A last line cut short by a kill is left out; any other line that is not JSON is an error naming the file and the line, and exit 1.
+- `verify-log <file>`: check every line of a run log against the schema of its events (`src/runlog-schema.ts`: name, required fields, shape of `detail`). A line is bad when it is blank, not a JSON object, of an unknown event, or has a field that is missing or of the wrong type; fields the schema does not name are allowed, and so is the one newline that ends the file. Prints the first 10 bad lines as `line <n>: <reason>` and the total, and exits 1; exit 1 too when the file is not named or cannot be read.
 
 ## Repository layout
 
@@ -134,6 +135,7 @@ src/
   checkpoint.ts        atomic checkpoint saver and loader
   ledger.ts            append-only ledger
   runlog.ts            JSONL run log and heartbeat
+  runlog-schema.ts     the events of the run log and the check of one line
   roles/               planner, gatekeeper, reporter agent specs
   scout/               one file per work source
   tirion.ts            Tirion subagent profile and result parsing

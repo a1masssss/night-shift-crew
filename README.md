@@ -74,6 +74,7 @@ npm run nightshift -- start --dry-run   # print the items start would take, in o
 npm run nightshift -- status    # current item, step, counts, last heartbeat
 npm run nightshift -- report    # write the morning report now
 npm run nightshift -- history   # list the past runs, one line each (--json: as one JSON array)
+npm run nightshift -- verify-log runs/<run-id>.jsonl   # check every line of a run log against the schema
 ```
 
 `status` and `history` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
@@ -83,6 +84,8 @@ npm run nightshift -- history   # list the past runs, one line each (--json: as 
 `doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.
 
 `history` reads every `runs/*.jsonl` and prints one line per run, in the order of the file names: the run id, the times of its first and last log line, the hours between them, the restarts, and the items merged, failed and left for a human. `history --json` prints the same as one JSON array. A last line cut short by a kill is left out; any other line that is not JSON is an error that names the file and the line, and the command exits with 1.
+
+`verify-log <file>` checks every line of a run log against the schema in `src/runlog-schema.ts`: the event is a known one, its required fields are there, and they and the fields of its `detail` have the right types. It prints the first 10 bad lines as `line <n>: <reason>`, then how many there are in all, and exits with 1; it also exits with 1 when the file is not named or cannot be read. Fields the schema does not name are allowed. It only reads and needs no credential.
 
 ### Status for other tools
 
