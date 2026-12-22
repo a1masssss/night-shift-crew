@@ -1,0 +1,25 @@
+name: Night shift task
+description: A routine change for the crew to make overnight, unattended.
+labels: ["night-shift"]
+body:
+  - type: textarea
+    id: what-to-change
+    attributes:
+      label: What to change
+      description: The change to make, with the files or behaviour it concerns.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: What must be true for the change to count as done, one check per line.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What the crew must leave alone, if anything.
+    validations:
+      required: false
