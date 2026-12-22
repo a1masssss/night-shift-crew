@@ -1,0 +1,156 @@
+# Night Shift Crew: specification
+
+## What it is
+
+A crew of agents that works through a repository's routine backlog overnight, with nobody watching. By morning every finished task is a merged pull request that passed tests and the SonarQube quality gate, and there is a morning report saying what was done, what failed and what needs a human.
+
+Two tools carry the work:
+
+- **Omega** runs the crew: roles, handoffs, durable workflows, memory.
+- **Tirion** writes every code change. No other component edits target code.
+
+Nothing merges until SonarQube passes it.
+
+## Roles
+
+| Role | Runs as | Job |
+| --- | --- | --- |
+| Scout | Omega tools, no model | Collects work items from the target repo into the backlog. |
+| Planner | Omega agent | Picks the next item and writes a task brief with acceptance criteria. |
+| Coder | Tirion, as an Omega CLI subagent | Implements the brief on a branch. |
+| Gatekeeper | Omega tools plus agent | Runs local checks, opens the PR, waits for the SonarQube gate, merges or sends findings back. |
+| Reporter | Omega agent | Writes the morning report. |
+
+## Work sources (Scout)
+
+Each source yields items `{ id, source, title, detail, priority }` with a stable `id`, so the same item is never queued twice.
+
+1. SonarQube open issues and security hotspots on the target project (REST API).
+2. GitHub issues labelled `night-shift`.
+3. Files with low test coverage, from `coverage/lcov.info`.
+4. `TODO` and `FIXME` comments.
+5. Outdated dependencies (`npm outdated --json`), patch and minor only.
+
+Sources are pluggable: one file per source under `src/scout/`, a common interface, each unit-tested with a fake.
+
+## Task workflow
+
+One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunner`):
+
+1. `plan`: Planner writes the brief.
+2. `code`: Tirion implements it in a git worktree on branch `night/<item-id>`.
+3. `verify`: run `npm run check` in the worktree. On failure go back to `code` with the output.
+4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch.
+5. `gate`: poll the SonarQube quality gate for the PR and the GitHub checks, up to a timeout.
+6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why.
+7. `record`: append the outcome to the ledger.
+
+## Supervisor loop
+
+`src/supervisor.ts` is the long-running process:
+
+- Loop: refresh the backlog, take the next item that is not in the ledger, run its workflow, repeat. When the backlog is empty, sleep and rescan.
+- Stops at a configured end time, then runs the Reporter.
+- Handles SIGTERM by finishing the current step's checkpoint and exiting.
+
+## Durability (the pull-the-plug test)
+
+The process can be killed at any moment with `kill -9` and, when started again, carries on from where it stopped without redoing finished work.
+
+- **Checkpoints:** an `onEvent` saver writes every `workflow.checkpointed` event atomically (`.tmp` then rename) to `.nightshift/checkpoints/<item-id>.json`. On start, an in-flight item is resumed with `runner.resume(...)` from its checkpoint.
+- **Ledger:** `.nightshift/ledger.jsonl`, append-only, one line per finished item. An item in the ledger is never run again.
+- **Idempotent side effects:** the step that was running when the process died runs again on resume, so every external effect is keyed by item id: branch name, worktree path, PR lookup by branch, merge check before merge.
+- **Tirion sessions:** the session id of each Tirion run is stored in the checkpoint state, and a resumed `code` step continues that session with `--resume <id>` instead of starting over.
+- **Service:** a systemd unit with `Restart=always` starts the supervisor again after a crash.
+
+State lives in `.nightshift/` (git-ignored).
+
+## Tirion as the worker
+
+- Invoked through Omega's CLI subagent support (`createShellSubagentProfile` and `SubagentSupervisor` with a file session store), never by a bare `child_process` call.
+- Command shape: `tirion --prompt - --cd <worktree> --format result-json --result-file <path> --prompt-permission-mode fail-on-ask --timeout <seconds>`, plus `--resume <id>` when continuing.
+- Subagent `timeoutMs` is set explicitly (default 30 minutes); Omega's default of 2 minutes is too short.
+- The model credential is passed to the child explicitly (`secretEnv`), since Omega strips the environment.
+- Exit code 75 (provider connection lost) is retried up to 3 times with backoff. Any other non-zero exit is a failed attempt and counts against the revise limit.
+- Each run's result file and session export are kept under `.nightshift/tirion/<item-id>/` as evidence.
+
+## Run log
+
+`runs/<run-id>.jsonl`, append-only, one JSON object per line:
+
+`{ "ts": "<ISO 8601 UTC>", "run": "<run-id>", "event": "...", "item": "...", "role": "...", "detail": {...} }`
+
+Events include `run.started`, `run.resumed`, `heartbeat` (every 60 seconds), `item.started`, `step.started`, `step.finished`, `tirion.started`, `tirion.finished`, `pr.opened`, `gate.passed`, `gate.failed`, `pr.merged`, `item.finished`, `human.input.requested`, `run.finished`.
+
+The log is the proof of an unattended run: heartbeats show the process was alive, `run.resumed` marks every restart, and there are no `human.input` answers. The supervisor commits and pushes the log file at the end of the run and every 30 minutes during it.
+
+## Morning report
+
+`reports/<date>.md`, written by the Reporter from the ledger and the run log:
+
+- Headline: items merged, failed, left for a human; hours worked; restarts survived.
+- Per merged item: title, PR link, what changed, Sonar gate result.
+- Needs a human: each item with the reason and the last error.
+- Quality trend: Sonar issue count and coverage at start and end of the shift.
+- What the crew would do next.
+
+The report is committed to the repo and, if `REPORT_ISSUE=1`, posted as a GitHub issue.
+
+## Memory
+
+The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.
+
+## Configuration
+
+`nightshift.config.json` for non-secret settings (target repo, Sonar project key and region, end time, limits, enabled sources). Secrets by environment only, listed in `.env.example`:
+
+- `ANTHROPIC_API_KEY` (model for Omega agents and for Tirion)
+- `GITHUB_TOKEN` (PRs and merges on the target repo)
+- `SONARQUBE_TOKEN`
+
+Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
+
+## CLI
+
+`npm run nightshift -- <command>`:
+
+- `start`: run the supervisor until the end time.
+- `status`: current item, step, counts, last heartbeat.
+- `report`: write the morning report now.
+- `scout`: print the backlog and exit.
+
+## Repository layout
+
+```
+src/
+  supervisor.ts        loop, signals, end time
+  workflow.ts          the task workflow
+  checkpoint.ts        atomic checkpoint saver and loader
+  ledger.ts            append-only ledger
+  runlog.ts            JSONL run log and heartbeat
+  roles/               planner, gatekeeper, reporter agent specs
+  scout/               one file per work source
+  tirion.ts            Tirion subagent profile and result parsing
+  sonar.ts             SonarQube REST client
+  github.ts            PR open, checks, merge
+  config.ts
+  cli.ts
+test/                  mirrors src/
+deploy/nightshift.service
+runs/  reports/  docs/
+```
+
+## Quality bar
+
+- Every module is unit-tested with fakes for git, GitHub, SonarQube, Tirion and the model. A kill-and-resume test kills a workflow mid-step and asserts that finished steps are not repeated and the ledger has exactly one entry per item.
+- `npm run check` is green; coverage is reported to SonarQube; the quality gate passes on `main`.
+- GitHub Actions workflow runs `npm run check` on every PR and push to `main`.
+
+## Build order
+
+1. Project skeleton, tooling, CI, config, run log, ledger, checkpoint saver, with tests.
+2. Tirion subagent wrapper and the task workflow, with the kill-and-resume test.
+3. GitHub and SonarQube clients, Gatekeeper.
+4. Scout sources.
+5. Supervisor, CLI, systemd unit.
+6. Reporter, memory, README.
