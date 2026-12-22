@@ -3,6 +3,8 @@ import { isRecord } from "./jsonl.ts";
 /** The part of a `fetch` response the clients read. */
 export interface HttpResponse {
   readonly status: number;
+  /** The response headers; a fake that has none to send leaves them out. */
+  readonly headers?: { get(name: string): string | null };
   text(): Promise<string>;
 }
 
@@ -34,12 +36,15 @@ export class HttpError extends Error {
   readonly status: number;
   /** The start of the response body. */
   readonly body: string;
+  /** The `Retry-After` header of the response, empty when it has none. */
+  readonly retryAfter: string;
 
-  constructor(request: string, status: number, body: string) {
+  constructor(request: string, status: number, body: string, retryAfter = "") {
     super(`${request} failed: ${status} ${errorDetail(body)}`.trimEnd());
     this.name = "HttpError";
     this.status = status;
     this.body = body.slice(0, BODY_CHARS);
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -67,6 +72,47 @@ export function isTransient(error: unknown): boolean {
   return !(error instanceof HttpError) || TRANSIENT_STATUS.includes(error.status);
 }
 
+/** The statuses whose `Retry-After` header says when to try again. */
+const RETRY_AFTER_STATUS = [429, 503];
+
+const WHOLE_SECONDS = /^\d+$/;
+/** The date format of RFC 9110, such as `Sun, 06 Nov 1994 08:49:37 GMT`. */
+const HTTP_DATE = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/**
+ * The wait a `Retry-After` header asks for, in milliseconds from `nowMs`: whole seconds, or an
+ * HTTP date, which is no wait once it has passed. Undefined when the value is neither.
+ */
+export function parseRetryAfter(value: string, nowMs: number): number | undefined {
+  const text = value.trim();
+  if (WHOLE_SECONDS.test(text)) return Number(text) * 1000;
+  const date = HTTP_DATE.test(text) ? Date.parse(text) : Number.NaN;
+  return Number.isNaN(date) ? undefined : Math.max(0, date - nowMs);
+}
+
+/** The wait the server asked for with a 429 or a 503, undefined when it asked for none. */
+function requestedWaitMs(error: unknown, nowMs: number): number | undefined {
+  if (!(error instanceof HttpError) || !RETRY_AFTER_STATUS.includes(error.status)) return undefined;
+  return parseRetryAfter(error.retryAfter, nowMs);
+}
+
+export interface RetryDelay {
+  /** The wait of the client's own backoff for this retry. */
+  readonly backoffMs: number;
+  /** The longest wait a `Retry-After` header is given. */
+  readonly maxRetryAfterMs: number;
+  readonly nowMs: number;
+}
+
+/**
+ * The wait before a failed read is tried again: what the server asked for with a 429 or a 503,
+ * up to the maximum, and the backoff when it asked for nothing that can be read.
+ */
+export function retryDelayMs(error: unknown, delay: RetryDelay): number {
+  const requested = requestedWaitMs(error, delay.nowMs);
+  return requested === undefined ? delay.backoffMs : Math.min(requested, delay.maxRetryAfterMs);
+}
+
 export type Query = Readonly<Record<string, string | number | boolean | undefined>>;
 
 export interface JsonApiOptions {
@@ -81,11 +127,19 @@ export interface JsonApiOptions {
   readonly retries?: number;
   /** Wait before the first retry; it doubles for each later one. @default 1000 */
   readonly backoffMs?: number;
+  /**
+   * The longest wait a `Retry-After` header of a 429 or a 503 is given; a longer one is cut to
+   * this. @default 60000
+   */
+  readonly maxRetryAfterMs?: number;
   readonly sleep?: Sleep;
+  /** The clock a `Retry-After` date is measured from. @default the wall clock */
+  readonly now?: () => Date;
 }
 
 export const DEFAULT_HTTP_RETRIES = 2;
 export const DEFAULT_HTTP_BACKOFF_MS = 1000;
+export const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
 
 function queryString(query: Query): string {
   const params = new URLSearchParams();
@@ -97,18 +151,21 @@ function queryString(query: Query): string {
 }
 
 /**
- * A JSON REST API behind one base URL. Reads are tried again after a transient failure. Writes
- * are sent once: the caller looks at what is there before it writes again.
+ * A JSON REST API behind one base URL. Reads are tried again after a transient failure, after the
+ * wait a 429 or a 503 asks for in `Retry-After` or else a backoff. Writes are sent once: the
+ * caller looks at what is there before it writes again.
  */
 export class JsonApi {
   readonly #options: JsonApiOptions;
   readonly #fetch: Fetch;
   readonly #sleep: Sleep;
+  readonly #now: () => Date;
 
   constructor(options: JsonApiOptions) {
     this.#options = options;
     this.#fetch = options.fetch ?? timedFetch;
     this.#sleep = options.sleep ?? wallSleep;
+    this.#now = options.now ?? (() => new Date());
   }
 
   /** The parsed body of a GET. */
@@ -120,9 +177,18 @@ export class JsonApi {
         return await this.send("GET", target);
       } catch (error) {
         if (attempt >= retries || !isTransient(error)) throw error;
-        await this.#sleep((this.#options.backoffMs ?? DEFAULT_HTTP_BACKOFF_MS) * 2 ** attempt);
+        await this.#sleep(this.#retryDelayMs(error, attempt));
       }
     }
+  }
+
+  /** The wait before retry number `attempt`, counted from 0. */
+  #retryDelayMs(error: unknown, attempt: number): number {
+    return retryDelayMs(error, {
+      backoffMs: (this.#options.backoffMs ?? DEFAULT_HTTP_BACKOFF_MS) * 2 ** attempt,
+      maxRetryAfterMs: this.#options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS,
+      nowMs: this.#now().getTime(),
+    });
   }
 
   /** Sends one request and returns the parsed body, undefined when there is none. */
@@ -139,7 +205,8 @@ export class JsonApi {
     // The path without its query: enough to name the request.
     const request = `${this.#options.name} ${method} ${path.split("?")[0]}`;
     if (response.status < 200 || response.status >= 300) {
-      throw new HttpError(request, response.status, text);
+      const retryAfter = response.headers?.get("retry-after") ?? "";
+      throw new HttpError(request, response.status, text, retryAfter);
     }
     return parseBody(request, response.status, text);
   }
