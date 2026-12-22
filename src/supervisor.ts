@@ -5,7 +5,8 @@ import type { Ledger } from "./ledger.ts";
 import {
   type IntervalTimers,
   type RunEvent,
-  type RunLog,
+  RunLog,
+  type RunLogEntry,
   type RunLogFields,
   startHeartbeat,
   systemTimers,
@@ -85,6 +86,16 @@ export class Activity {
       ...(this.#item === undefined ? {} : { item: this.#item }),
       ...(this.#step === undefined ? {} : { step: this.#step }),
     };
+  }
+}
+
+/** A run log that keeps an `Activity` up to date with everything written to it. */
+export class ActivityRunLog extends RunLog {
+  readonly activity = new Activity();
+
+  override append(event: RunEvent, fields: RunLogFields = {}): RunLogEntry {
+    this.activity.observe(event, fields);
+    return super.append(event, fields);
   }
 }
 

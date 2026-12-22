@@ -10,6 +10,7 @@ import { RunLog } from "../src/runlog.ts";
 import type { Backlog } from "../src/scout/scout.ts";
 import {
   Activity,
+  ActivityRunLog,
   FAILURE_STREAK,
   HOUSEKEEPING_INTERVAL_MS,
   PUBLISH_INTERVAL_MS,
@@ -459,6 +460,18 @@ test("a new item forgets the step of the one before it", () => {
   activity.observe("step.started", { item: "b" });
 
   assert.deepEqual(activity.detail(), { item: "b" });
+});
+
+test("a run log can keep the activity from what is written to it", (t) => {
+  const log = new ActivityRunLog({ dir: tempDir(t), runId: "night-test" });
+
+  log.append("run.started");
+  log.append("item.started", { item: "a" });
+  const entry = log.append("step.started", { item: "a", detail: { step: "verify" } });
+
+  assert.equal(entry.event, "step.started");
+  assert.deepEqual(log.activity.detail(), { item: "a", step: "verify" });
+  assert.equal(log.entries().length, 3);
 });
 
 test("the wall sleep ends early when its signal fires", async () => {
