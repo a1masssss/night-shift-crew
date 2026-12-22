@@ -19,6 +19,9 @@ export const RUN_EVENTS = [
   "item.finished",
   "human.input.requested",
   "run.finished",
+  // Beyond the events the specification lists: what the supervisor itself did.
+  "backlog.scanned",
+  "log.publish.failed",
 ] as const;
 
 export type RunEvent = (typeof RUN_EVENTS)[number];
