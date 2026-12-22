@@ -160,6 +160,8 @@ function http(setup: CrewSetup) {
 }
 
 interface ReporterParts {
+  /** Root of Tirion's evidence. */
+  readonly tirionDir: string;
   readonly ledger: Ledger;
   readonly scout: BacklogSource;
   readonly providers: readonly ModelProvider[];
@@ -179,6 +181,7 @@ function crewReporter(setup: CrewSetup, parts: ReporterParts): Reporter {
   return new Reporter({
     dir: setup.reportsDir,
     runsDir: setup.runsDir,
+    tirionDir: parts.tirionDir,
     ledger: parts.ledger,
     scout: parts.scout,
     sonar: new SonarClient({ sonar: config.sonar, token: secrets.sonarqubeToken, ...http(setup) }),
@@ -267,7 +270,7 @@ export function createCrew(setup: CrewSetup): Crew {
     ledger,
     checkpoints,
     runItem,
-    reporter: crewReporter(setup, { ledger, scout, providers }),
+    reporter: crewReporter(setup, { tirionDir: paths.tirion, ledger, scout, providers }),
     dispose: tirion.dispose,
   };
 }

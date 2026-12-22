@@ -208,6 +208,7 @@ src/
   roles/               planner, gatekeeper and reporter agent specs
   scout/               one file per work source
   tirion.ts            Tirion subagent profile and result parsing
+  tirion-usage.ts      Tirion runs and tokens of an item, from its result files
   gatekeeper.ts        push, pull request, gate, merge
   sonar.ts             SonarQube REST client
   github.ts            GitHub REST client

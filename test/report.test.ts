@@ -19,6 +19,7 @@ import {
 } from "../src/report.ts";
 import type { RunEvent, RunLogEntry } from "../src/runlog.ts";
 import type { RunState } from "../src/runstate.ts";
+import { NO_USAGE, type TirionUsage } from "../src/tirion-usage.ts";
 
 // Seven in the morning on the local clock, the clock the end time is read on.
 const END = new Date(2026, 11, 23, 7, 0, 0);
@@ -94,9 +95,18 @@ const ENTRIES: RunLogEntry[] = [
   logged(200, "heartbeat"),
 ];
 
+/** What Tirion used for each item; nothing for `dep-1`, which has no result file. */
+const USAGE: Record<string, TirionUsage> = {
+  "sonar-1": { runs: 2, inputTokens: 2000, outputTokens: 400, skipped: 0 },
+  "todo-9": { runs: 1, inputTokens: 50, outputTokens: 5, skipped: 1 },
+  // Finished before this run started: not an item of this report.
+  "old-1": { runs: 9, inputTokens: 9000, outputTokens: 900, skipped: 9 },
+};
+
 const INPUT: ReportInput = {
   run: RUN,
   entries: ENTRIES,
+  usageOf: (item) => USAGE[item] ?? NO_USAGE,
   ledger: [
     entry(-600, { item: "old-1", outcome: "merged", title: "Last night's work" }),
     MERGED,
@@ -138,6 +148,12 @@ test("the facts are the items of this run, its restarts and the quality at both 
       ["dep-1", 9.125 * MINUTE],
     ]),
     durationTotalMs: 67.125 * MINUTE,
+    usage: new Map([
+      ["sonar-1", USAGE["sonar-1"]],
+      ["todo-9", USAGE["todo-9"]],
+      ["dep-1", NO_USAGE],
+    ]),
+    usageTotal: { runs: 3, inputTokens: 2050, outputTokens: 405, skipped: 1 },
     restarts: 1,
     humanInputs: 0,
     merged: [MERGED],
@@ -199,6 +215,7 @@ A quiet night.
 - Left for a human: 1
 - Hours worked: 3.0
 - Time on items: 1h 07m 07s
+- Tirion usage: 3 runs, 2050 input tokens, 405 output tokens (1 result file unreadable)
 - Restarts survived: 1
 - Human input requested: 0
 
@@ -210,6 +227,7 @@ A quiet night.
 - Item: \`sonar-1\` (sonar), 1 revise round
 - Time taken: 28m 00s
 - SonarQube gate: SonarQube quality gate passed, 2 GitHub checks passed
+- Tirion usage: 2 runs, 2000 input tokens, 400 output tokens
 - What changed:
 
   > Removed \`unused\`.
@@ -224,6 +242,7 @@ A quiet night.
 - Time taken: 30m 00s
 - Pull request: https://github.com/acme/app/pull/8
 - Reason: Not green after 3 revise rounds: npm run check failed
+- Tirion usage: 1 run, 50 input tokens, 5 output tokens (1 result file unreadable)
 - Last error:
 
   > 1 test failed
@@ -235,6 +254,7 @@ A quiet night.
 - Item: \`dep-1\`
 - Time taken: 9m 07s
 - Reason: The gate step failed
+- Tirion usage: 0 runs, 0 input tokens, 0 output tokens
 
 ## Quality trend
 
@@ -284,11 +304,34 @@ test("each item states how long it took without the downtime, and the headline t
   );
 });
 
+test("each item states what Tirion used for it, and the headline their sum", () => {
+  const usage = (text: string) => text.match(/- Tirion usage: [^\n]+/g);
+  const { usageOf: _reader, ...unread } = INPUT;
+  const none = "- Tirion usage: 0 runs, 0 input tokens, 0 output tokens";
+
+  assert.deepEqual(usage(renderFacts(collectFacts(INPUT))), [
+    "- Tirion usage: 3 runs, 2050 input tokens, 405 output tokens (1 result file unreadable)",
+    "- Tirion usage: 2 runs, 2000 input tokens, 400 output tokens",
+    "- Tirion usage: 1 run, 50 input tokens, 5 output tokens (1 result file unreadable)",
+    none,
+  ]);
+  // No item has a result file: the report states the zeros, for each item and for the shift.
+  assert.deepEqual(usage(renderFacts(collectFacts(unread))), [none, none, none, none]);
+  assert.deepEqual(collectFacts(unread).usageTotal, NO_USAGE);
+  // Facts that hold no usage of an item state that it used nothing.
+  assert.deepEqual(usage(renderFacts({ ...collectFacts(INPUT), usage: new Map() }))?.slice(1), [
+    none,
+    none,
+    none,
+  ]);
+});
+
 test("a night with nothing to show says so, from the backlog alone", () => {
   const facts = collectFacts({ run: RUN, entries: [], ledger: [], pending: [], now: END });
   const report = renderReport(facts);
 
   assert.match(report, /\n- Time on items: 0s\n/);
+  assert.match(report, /\n- Tirion usage: 0 runs, 0 input tokens, 0 output tokens\n/);
   assert.match(report, /## Merged\n\nNothing was merged\.\n/);
   assert.match(report, /## Needs a human\n\nNothing was left for a human\.\n/);
   assert.match(report, /## Failed\n\nNothing failed\.\n/);

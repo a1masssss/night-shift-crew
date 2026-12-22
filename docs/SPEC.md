@@ -88,10 +88,11 @@ The log is the proof of an unattended run: heartbeats show the process was alive
 
 `reports/<date>.md`, written by the Reporter from the ledger and the run log:
 
-- Headline: items merged, failed, left for a human; hours worked; time on items; restarts survived.
-- Per merged item: title, PR link, time taken, what changed, Sonar gate result.
-- Needs a human: each item with the time taken, the reason and the last error.
+- Headline: items merged, failed, left for a human; hours worked; time on items; Tirion usage of the shift; restarts survived.
+- Per merged item: title, PR link, time taken, Tirion usage, what changed, Sonar gate result.
+- Needs a human: each item with the time taken, the Tirion usage, the reason and the last error.
 - Time taken is the wall time from `item.started` to `item.finished` in the run log, without the time the process was down between a kill and its `run.resumed`.
+- Tirion usage is the number of Tirion runs and their input and output tokens, summed over the result files under `.nightshift/tirion/<item-id>/` (`usage.turn` of each `*.result.json`). The usage of the shift is the sum over the items in the report. A result file that is missing its tokens or cannot be read is left out of the sums and noted on the line.
 - Quality trend: Sonar issue count and coverage at start and end of the shift.
 - What the crew would do next.
 

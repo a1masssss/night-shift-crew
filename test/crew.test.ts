@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_OMEGA_MODEL, parseConfig } from "../src/config.ts";
@@ -150,6 +150,13 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
     endAt: new Date(2026, 11, 23, 7, 0).toISOString(),
     restarts: 0,
   };
+  // It finds what Tirion used for the item among Tirion's evidence under the state directory.
+  const evidence = join(statePaths(stateDir).tirion, ITEM.id);
+  mkdirSync(evidence, { recursive: true });
+  writeFileSync(
+    join(evidence, "round-0-1.result.json"),
+    JSON.stringify({ usage: { turn: { input_tokens: 1200, output_tokens: 340 } } }),
+  );
   await crew.reporter.baseline(run);
   const path = await crew.reporter.write(run);
 
@@ -157,6 +164,10 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   const report = readFileSync(path, "utf8");
   assert.match(report, /- Merged: 1\n/);
   assert.ok(report.includes(`- Pull request: ${URL}\n`));
+  assert.equal(
+    report.match(/- Tirion usage: 1 run, 1200 input tokens, 340 output tokens\n/g)?.length,
+    2,
+  );
   assert.match(
     report,
     /\| Open SonarQube issues \| n\/a \| 4 \|\n\| Coverage \| n\/a \| 80\.5% \|/,
