@@ -169,6 +169,7 @@ test("the sandbox runner runs each command in the sandbox, relative to its root"
 
   const result = await run("git", ["status"], { cwd: WORKTREE, timeoutMs: 9 });
   await run("git", ["status"], { cwd: "/repo" });
+  await run("git", ["push"], { cwd: "/repo", env: { GIT_TERMINAL_PROMPT: "0" } });
 
   assert.deepEqual(result, { exitCode: 3, stdout: "out", stderr: "err" });
   assert.deepEqual(commands, [
@@ -179,5 +180,7 @@ test("the sandbox runner runs each command in the sandbox, relative to its root"
       timeoutMs: 9,
     },
     { command: "git", args: ["status"], cwd: "." },
+    // Variables of one command go to that command alone.
+    { command: "git", args: ["push"], cwd: ".", env: { GIT_TERMINAL_PROMPT: "0" } },
   ]);
 });

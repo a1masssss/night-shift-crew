@@ -13,6 +13,8 @@ export interface CommandOptions {
   /** Absolute path of the directory the command runs in. */
   readonly cwd: string;
   readonly timeoutMs?: number;
+  /** Variables set for this command only, such as a credential one program needs. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** Runs a program and resolves with its exit code and output; tests pass a fake. */
@@ -30,6 +32,7 @@ export function sandboxCommandRunner(sandbox: Sandbox, root: string): RunCommand
       args: [...args],
       cwd: relative(resolve(root), resolve(options.cwd)) || ".",
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.env === undefined ? {} : { env: { ...options.env } }),
     });
     return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
   };
