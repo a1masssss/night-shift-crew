@@ -123,6 +123,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 - `report`: write the morning report now.
 - `scout`: print the backlog and exit.
 - `doctor`: check the machine before a shift without changing anything: Node.js version, `git` and `tirion` on the `PATH`, the three credentials, read access to the GitHub repository and the SonarQube project, and a clean target checkout. One line per check, non-zero exit when one fails.
+- `history`: list the past runs from every `runs/*.jsonl`, in the order of the file names: one line per run with the run id, the times of its first and last log line, hours alive, restarts, and items merged, failed and left for a human. With `--json`: one JSON array with the keys `runId`, `startedAt`, `endedAt`, `hoursAlive`, `restarts`, `merged`, `failed`, `needsHuman`. A last line cut short by a kill is left out; any other line that is not JSON is an error naming the file and the line, and exit 1.
 
 ## Repository layout
 

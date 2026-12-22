@@ -1,0 +1,4 @@
+{"ts":"2026-12-19T22:00:00.000Z","run":"night-20261219T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-20T07:00:00.000Z"}}
+{"ts":"2026-12-19T22:01:00.000Z","run":"night-20261219T220000Z","event":"heartbeat","role":"supervisor","detail":{"beat":1}}
+{"ts":"2026-12-19T22:02:00.000Z","run":"night-20261219T2200
+{"ts":"2026-12-19T22:03:00.000Z","run":"night-20261219T220000Z","event":"heartbeat","role":"supervisor","detail":{"beat":3}}

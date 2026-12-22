@@ -69,7 +69,8 @@ export function runIdFor(start: Date): string {
   return `night-${stamp}`;
 }
 
-function isRunLogEntry(value: unknown): value is RunLogEntry {
+/** True for a JSON value with the three fields every line of a run log has. */
+export function isRunLogEntry(value: unknown): value is RunLogEntry {
   return (
     isRecord(value) &&
     typeof value.ts === "string" &&
