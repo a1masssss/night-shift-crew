@@ -21,10 +21,10 @@ import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
-import { readRunLog } from "../src/runlog.ts";
+import { RunLog, readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
 import type { CommandResult, RunCommand } from "../src/worktree.ts";
-import { fakeFetch, manualTimers, tempDir } from "./helpers.ts";
+import { fakeClock, fakeFetch, manualTimers, tempDir } from "./helpers.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
@@ -703,6 +703,51 @@ test("doctor reports every check without a credential or a configuration, and ex
   assert.equal(await main(["doctor", JSON_FLAG], folder.context), EXIT_USAGE);
 });
 
+test("history lists the runs that have a log under runs/, as lines or with --json as an array", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+
+  // Without a run, a configuration or a credential.
+  assert.equal(await main(["history"], context), EXIT_OK);
+  assert.deepEqual(out.splice(0), ["No runs found."]);
+
+  const log = new RunLog({ dir: join(dir, "runs"), runId: "night-1", now: fakeClock() });
+  log.append("run.started");
+  log.append("item.finished", { item: "todo-1", detail: { outcome: "merged" } });
+  const run = {
+    runId: "night-1",
+    startedAt: "2026-12-22T20:00:00.000Z",
+    endedAt: "2026-12-22T20:00:01.000Z",
+    hoursAlive: 0,
+    restarts: 0,
+    merged: 1,
+    failed: 0,
+    needsHuman: 0,
+  };
+
+  assert.equal(await main(["history"], context), EXIT_OK);
+  assert.deepEqual(out.splice(0), [
+    "night-1  started 2026-12-22T20:00:00.000Z  ended 2026-12-22T20:00:01.000Z" +
+      "  alive 0.00 h  restarts 0  merged 1  failed 0  left for a human 0",
+  ]);
+  assert.equal(await main(["history", JSON_FLAG], context), EXIT_OK);
+  assert.deepEqual(
+    out.splice(0).map((line) => JSON.parse(line)),
+    [[run]],
+  );
+  assert.deepEqual(err, []);
+  assert.deepEqual(setups, []);
+
+  // A log with a line that is not JSON, and not its last, fails the command.
+  writeFileSync(join(dir, "runs", "night-0.jsonl"), "not json\n{}\n");
+  assert.equal(await main(["history"], context), EXIT_FAILED);
+  assert.deepEqual(err.splice(0), ["Run log night-0.jsonl is corrupt: line 1 is not JSON."]);
+  assert.deepEqual(out, []);
+
+  // No other flag follows the command.
+  assert.equal(await main(["history", DRY_RUN_FLAG], context), EXIT_USAGE);
+  assert.match(USAGE, /^ {2}history .*--json/m);
+});
+
 test("anything but one known command prints the usage", async (t) => {
   const { context, out, err } = setup(t);
 
@@ -715,7 +760,7 @@ test("anything but one known command prints the usage", async (t) => {
     assert.equal(await main([flag], context), EXIT_OK);
   }
   assert.deepEqual(out, [USAGE, USAGE, USAGE]);
-  for (const command of ["start", "status", "report", "scout", "doctor"]) {
+  for (const command of ["start", "status", "report", "scout", "doctor", "history"]) {
     assert.match(USAGE, new RegExp(`^ {2}${command} `, "m"));
   }
 });

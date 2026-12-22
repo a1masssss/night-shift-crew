@@ -1,0 +1,19 @@
+{"ts":"2026-12-20T22:00:00.000Z","run":"night-20261220T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-21T07:00:00.000Z"}}
+{"ts":"2026-12-20T22:00:03.000Z","run":"night-20261220T220000Z","event":"backlog.scanned","role":"scout","detail":{"items":4,"pending":4}}
+{"ts":"2026-12-20T22:00:04.000Z","run":"night-20261220T220000Z","event":"item.started","item":"todo-1","role":"supervisor","detail":{"source":"todo","title":"Handle the empty list","resumed":false}}
+{"ts":"2026-12-20T22:00:05.000Z","run":"night-20261220T220000Z","event":"step.started","item":"todo-1","role":"planner","detail":{"step":"plan"}}
+{"ts":"2026-12-20T22:01:00.000Z","run":"night-20261220T220000Z","event":"heartbeat","role":"supervisor","detail":{"item":"todo-1","step":"plan","beat":1}}
+{"ts":"2026-12-20T22:40:00.000Z","run":"night-20261220T220000Z","event":"pr.merged","item":"todo-1","role":"gatekeeper","detail":{"pr":"https://github.com/acme/app/pull/7"}}
+{"ts":"2026-12-20T22:40:01.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"todo-1","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/7"}}
+{"ts":"2026-12-20T22:40:02.000Z","run":"night-20261220T220000Z","event":"item.started","item":"todo-2","role":"supervisor","detail":{"source":"todo","title":"Remove the dead flag","resumed":false}}
+{"ts":"2026-12-20T22:41:00.000Z","run":"night-20261220T220000Z","event":"heartbeat","role":"supervisor","detail":{"item":"todo-2","beat":41}}
+{"ts":"2026-12-20T23:30:00.000Z","run":"night-20261220T220000Z","event":"run.resumed","role":"supervisor","detail":{"endAt":"2026-12-21T07:00:00.000Z"}}
+{"ts":"2026-12-20T23:30:01.000Z","run":"night-20261220T220000Z","event":"item.started","item":"todo-2","role":"supervisor","detail":{"source":"todo","title":"Remove the dead flag","resumed":true}}
+{"ts":"2026-12-21T00:10:00.000Z","run":"night-20261220T220000Z","event":"gate.failed","item":"todo-2","role":"gatekeeper","detail":{"round":2}}
+{"ts":"2026-12-21T00:10:01.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"todo-2","role":"supervisor","detail":{"outcome":"failed"}}
+{"ts":"2026-12-21T00:10:02.000Z","run":"night-20261220T220000Z","event":"item.started","item":"sonar-issue-A1","role":"supervisor","detail":{"source":"sonar","title":"Reduce the complexity of this function","resumed":false}}
+{"ts":"2026-12-21T01:00:00.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"sonar-issue-A1","role":"supervisor","detail":{"outcome":"needs-human","pr":"https://github.com/acme/app/pull/8"}}
+{"ts":"2026-12-21T01:00:01.000Z","run":"night-20261220T220000Z","event":"item.started","item":"github-issue-12","role":"supervisor","detail":{"source":"github-issues","title":"Add a --quiet flag","resumed":false}}
+{"ts":"2026-12-21T02:00:00.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"github-issue-12","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/9"}}
+{"ts":"2026-12-21T07:15:00.000Z","run":"night-20261220T220000Z","event":"report.written","role":"reporter"}
+{"ts":"2026-12-21T07:15:00.000Z","run":"night-20261220T220000Z","event":"run.finished","role":"supervisor","detail":{"items":4}}

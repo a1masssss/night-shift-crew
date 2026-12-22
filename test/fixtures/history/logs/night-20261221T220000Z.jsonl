@@ -1,0 +1,6 @@
+{"ts":"2026-12-21T22:00:00.000Z","run":"night-20261221T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-22T07:00:00.000Z"}}
+{"ts":"2026-12-21T22:00:04.000Z","run":"night-20261221T220000Z","event":"item.started","item":"todo-3","role":"supervisor","detail":{"source":"todo","title":"Name the timeout","resumed":false}}
+{"ts":"2026-12-21T22:30:00.000Z","run":"night-20261221T220000Z","event":"item.finished","item":"todo-3","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/10"}}
+{"ts":"2026-12-21T22:30:01.000Z","run":"night-20261221T220000Z","event":"item.started","item":"todo-4","role":"supervisor","detail":{"source":"todo","title":"Drop the unused import","resumed":false}}
+{"ts":"2026-12-21T22:45:00.000Z","run":"night-20261221T220000Z","event":"heartbeat","role":"supervisor","detail":{"item":"todo-4","beat":45}}
+{"ts":"2026-12-21T23:00:00.000Z","run":"night-20261221T220000Z","event":"item.finished","item":"todo-4","role":"supervisor","detail":{"outco

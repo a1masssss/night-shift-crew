@@ -24,6 +24,7 @@ import {
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
+import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
@@ -49,7 +50,7 @@ export const EXIT_USAGE = 2;
 /** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
 export const EXIT_CONFIG = 78;
 
-/** The flag of `status` that prints the status as one JSON object. */
+/** The flag of `status` and `history` that prints JSON in place of the text. */
 export const JSON_FLAG = "--json";
 
 /** The flag of `start` that prints the items it would take and exits, changing nothing. */
@@ -64,6 +65,7 @@ export const USAGE = [
   "  report  write the morning report now",
   "  scout   print the backlog and exit",
   "  doctor  check the machine before a shift, changing nothing",
+  `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -339,6 +341,16 @@ async function doctor(ctx: CliContext): Promise<number> {
   return report.exitCode;
 }
 
+/** `history`: lists the past runs from the logs under `runs/`. It only reads, and needs no credential. */
+function history(ctx: CliContext, flags: readonly string[]): number {
+  return runHistory({
+    runsDir: join(ctx.cwd, RUNS_DIR),
+    json: flags.includes(JSON_FLAG),
+    out: ctx.out,
+    err: ctx.err,
+  });
+}
+
 /** A command and the flags that may follow its name. */
 interface Command {
   readonly run: (ctx: CliContext, flags: readonly string[]) => number | Promise<number>;
@@ -351,6 +363,7 @@ const COMMANDS = new Map<string, Command>([
   ["report", { run: report }],
   ["scout", { run: scout }],
   ["doctor", { run: doctor }],
+  ["history", { run: history, flags: [JSON_FLAG] }],
 ]);
 
 const HELP = ["help", "--help", "-h"];

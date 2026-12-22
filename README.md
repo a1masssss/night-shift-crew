@@ -73,13 +73,16 @@ npm run nightshift -- start     # run the supervisor until the end time
 npm run nightshift -- start --dry-run   # print the items start would take, in order, and exit
 npm run nightshift -- status    # current item, step, counts, last heartbeat
 npm run nightshift -- report    # write the morning report now
+npm run nightshift -- history   # list the past runs, one line each (--json: as one JSON array)
 ```
 
-`status` reads only what is on disk and needs no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+`status` and `history` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
 
 `start --dry-run` scans the backlog once and prints one numbered line for each item `start` would take, in the order it would take them, with the item's source and priority. It needs the same credentials as `start`, but it only reads: no model, no Tirion, no pull request, and nothing written to the ledger or a run log.
 
 `doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.
+
+`history` reads every `runs/*.jsonl` and prints one line per run, in the order of the file names: the run id, the times of its first and last log line, the hours between them, the restarts, and the items merged, failed and left for a human. `history --json` prints the same as one JSON array. A last line cut short by a kill is left out; any other line that is not JSON is an error that names the file and the line, and the command exits with 1.
 
 ### Status for other tools
 
