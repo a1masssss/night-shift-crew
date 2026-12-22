@@ -22,17 +22,19 @@ import {
   statePaths,
 } from "./crew.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
+import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { Ledger } from "./ledger.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
 import { type IntervalTimers, readRunLog } from "./runlog.ts";
 import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
-import { createScout } from "./scout/scout.ts";
+import { createScout, type SourceFailure } from "./scout/scout.ts";
 import { formatStatus, formatStatusJson, readStatus } from "./status.ts";
 import type { StepLog } from "./steps.ts";
 import {
   ActivityRunLog,
+  pendingItems,
   type SignalSource,
   type StoppableSleep,
   Supervisor,
@@ -50,11 +52,14 @@ export const EXIT_CONFIG = 78;
 /** The flag of `status` that prints the status as one JSON object. */
 export const JSON_FLAG = "--json";
 
+/** The flag of `start` that prints the items it would take and exits, changing nothing. */
+export const DRY_RUN_FLAG = "--dry-run";
+
 export const USAGE = [
   "Usage: npm run nightshift -- <command>",
   "",
   "Commands:",
-  "  start   run the supervisor until the end time",
+  `  start   run the supervisor until the end time (${DRY_RUN_FLAG}: print what it would take)`,
   `  status  current item, step, counts, last heartbeat (${JSON_FLAG}: as one JSON object)`,
   "  report  write the morning report now",
   "  scout   print the backlog and exit",
@@ -186,14 +191,38 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
   }
 }
 
+/** Prints each source that could not be scanned. The exit code says whether the scan was whole. */
+function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): number {
+  for (const failure of failures) {
+    ctx.err(`The ${failure.source} source failed: ${failure.error}`);
+  }
+  return failures.length === 0 ? EXIT_OK : EXIT_FAILED;
+}
+
+/**
+ * `start --dry-run`: scans the backlog once and prints the items `start` would take, in its
+ * order. No crew is hired and no run is opened: it calls no model and no Tirion, and writes
+ * neither the ledger nor a run log.
+ */
+async function startDryRun(ctx: CliContext, staff: Staff): Promise<number> {
+  const { config, secrets } = staff;
+  const scout = createScout({ config, secrets, run: runnerFor(ctx, config.target.path) });
+  const ledger = new Ledger({ path: statePaths(stateDirOf(ctx)).ledger });
+  const found = await dryRun(scout, ledger);
+  for (const line of found.lines) ctx.out(line);
+  return reportFailures(ctx, found.failures);
+}
+
 /**
  * `start`: runs the supervisor until the end time. A run an earlier process left unfinished is
  * carried on. When its end time has already passed it is only closed (report, `run.finished`,
- * log pushed) and a new run starts in the same process.
+ * log pushed) and a new run starts in the same process. With `--dry-run` it only prints what it
+ * would take.
  */
-async function start(ctx: CliContext): Promise<number> {
+async function start(ctx: CliContext, flags: readonly string[]): Promise<number> {
   const config = crewConfig(ctx);
   const secrets = readSecrets(ctx.env);
+  if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, { config, secrets });
   const store = new RunStateStore(statePaths(stateDirOf(ctx)).run);
   const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
   try {
@@ -277,12 +306,9 @@ async function scout(ctx: CliContext): Promise<number> {
     const mark = done ? ` [${done.outcome}]` : "";
     ctx.out(`${item.priority}  ${item.source}  ${item.id}  ${item.title}${mark}`);
   }
-  const pending = backlog.items.filter((item) => !ledger.has(item.id)).length;
+  const pending = pendingItems(backlog, ledger).length;
   ctx.out(`${backlog.items.length} items in the backlog, ${pending} not in the ledger.`);
-  for (const failure of backlog.failures) {
-    ctx.err(`The ${failure.source} source failed: ${failure.error}`);
-  }
-  return backlog.failures.length === 0 ? EXIT_OK : EXIT_FAILED;
+  return reportFailures(ctx, backlog.failures);
 }
 
 /** The configuration, or undefined with the reason on standard error when it cannot be used. */
@@ -319,7 +345,7 @@ interface Command {
 }
 
 const COMMANDS = new Map<string, Command>([
-  ["start", { run: start }],
+  ["start", { run: start, flags: [DRY_RUN_FLAG] }],
   ["status", { run: status, flags: [JSON_FLAG] }],
   ["report", { run: report }],
   ["scout", { run: scout }],
