@@ -71,6 +71,29 @@ npm run nightshift -- report    # write the morning report now
 
 `status` reads only what is on disk and needs no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
 
+### Status for other tools
+
+`status --json` prints the status as one JSON object on one line, in place of the text. Pass `--silent` to npm so that the object is all there is on standard output:
+
+```sh
+npm run --silent nightshift -- status --json
+```
+
+```json
+{"runId":"night-20261222T200000Z","endTime":"2026-12-23T07:00:00.000Z","currentItem":"todo-2","currentStep":"code","counts":{"merged":1,"failed":0,"needs-human":1},"lastHeartbeat":"2026-12-22T20:05:00.000Z"}
+```
+
+Every key is always there. The exit code is the one `status` has without the flag.
+
+| Field | Meaning |
+| --- | --- |
+| `runId` | Id of the run on disk; `null` when there was never a run. |
+| `endTime` | When the run ends, ISO 8601 UTC; `null` without a run or when the stored value is not a time. |
+| `currentItem` | Id of the item in flight; `null` between items and once the run is over. |
+| `currentStep` | The step that item last started; `null` when no item is in flight or it has started no step. |
+| `counts` | Items finished since the run started, by outcome: `merged`, `failed` and `needs-human`, each a number, all `0` without a run. |
+| `lastHeartbeat` | Time of the last heartbeat in the run log, ISO 8601 UTC; `null` before the first one or when the stored value is not a time. |
+
 ### What Tirion may run
 
 Tirion runs with `--prompt-permission-mode fail-on-ask`: a command that needs approval is refused, and the run ends as a failed attempt that uses a revise round. On the crew's first night that cost an item two rounds, one for an inline `node -e` and one for `npm ci` in a worktree without `node_modules`. The Coder's prompt now names both, and the worktree comes with its dependencies.

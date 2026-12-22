@@ -115,7 +115,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 `npm run nightshift -- <command>`:
 
 - `start`: run the supervisor until the end time.
-- `status`: current item, step, counts, last heartbeat.
+- `status`: current item, step, counts, last heartbeat. With `--json`: one JSON object with the run id, end time, current item and step, counts by outcome and last heartbeat time.
 - `report`: write the morning report now.
 - `scout`: print the backlog and exit.
 

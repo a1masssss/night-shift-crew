@@ -117,3 +117,39 @@ export function formatStatus(status: CrewStatus | undefined, now: Date): string 
     `Last heartbeat: ${heartbeat}`,
   ].join("\n");
 }
+
+/** The status as other tools read it: every key is always there, and what is unknown is null. */
+export interface StatusJson {
+  readonly runId: string | null;
+  /** When the run ends, ISO 8601 UTC. */
+  readonly endTime: string | null;
+  readonly currentItem: string | null;
+  readonly currentStep: string | null;
+  /** Items finished since the run started, by outcome. */
+  readonly counts: Readonly<Record<LedgerOutcome, number>>;
+  /** ISO 8601 UTC. */
+  readonly lastHeartbeat: string | null;
+}
+
+/** A stored time as ISO 8601 UTC, or null when there is none or it is not a time. */
+function isoTime(ts: string | undefined): string | null {
+  const time = ts === undefined ? Number.NaN : Date.parse(ts);
+  return Number.isNaN(time) ? null : new Date(time).toISOString();
+}
+
+/** The fields of the status `nightshift status --json` prints. */
+export function statusJson(status: CrewStatus | undefined): StatusJson {
+  return {
+    runId: status?.runId ?? null,
+    endTime: isoTime(status?.endAt),
+    currentItem: status?.item ?? null,
+    currentStep: status?.step ?? null,
+    counts: status?.counts ?? countOutcomes([]),
+    lastHeartbeat: isoTime(status?.lastHeartbeat),
+  };
+}
+
+/** The status as the one line `nightshift status --json` prints: a JSON object. */
+export function formatStatusJson(status: CrewStatus | undefined): string {
+  return JSON.stringify(statusJson(status));
+}
