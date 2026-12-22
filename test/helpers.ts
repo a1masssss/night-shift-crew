@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { Fetch } from "../src/http.ts";
+import type { IntervalTimers } from "../src/runlog.ts";
 
 /** A fresh directory that is deleted when the test ends. */
 export function tempDir(t: TestContext): string {
@@ -19,6 +20,25 @@ export function fakeClock(start = "2026-12-22T20:00:00.000Z", stepMs = 1000): ()
     next += stepMs;
     return now;
   };
+}
+
+/** Interval timers that fire only when the test calls `tick`. */
+export function manualTimers() {
+  const intervals = new Map<number, { callback: () => void; ms: number }>();
+  let nextHandle = 1;
+  const timers: IntervalTimers = {
+    setInterval(callback, ms) {
+      intervals.set(nextHandle, { callback, ms });
+      return nextHandle++;
+    },
+    clearInterval(handle) {
+      intervals.delete(handle as number);
+    },
+  };
+  const tick = () => {
+    for (const { callback } of [...intervals.values()]) callback();
+  };
+  return { timers, intervals, tick };
 }
 
 /** What a fake server answers: a response, or the error a dead connection throws. */

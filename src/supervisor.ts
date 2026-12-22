@@ -1,0 +1,398 @@
+import type { JsonObject } from "@future-agi/omega-core";
+import type { CheckpointStore } from "./checkpoint.ts";
+import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
+import type { Ledger } from "./ledger.ts";
+import {
+  type IntervalTimers,
+  type RunEvent,
+  type RunLog,
+  type RunLogFields,
+  startHeartbeat,
+  systemTimers,
+} from "./runlog.ts";
+import type { Backlog } from "./scout/scout.ts";
+import type { TaskRunResult } from "./workflow.ts";
+
+/** How often the supervisor looks at the clock for the end time and a due log publication. */
+export const HOUSEKEEPING_INTERVAL_MS = 15_000;
+
+/** The run log is committed and pushed this often during a run, and once more at its end. */
+export const PUBLISH_INTERVAL_MS = 30 * 60_000;
+
+/**
+ * This many items failing in a row means something around the crew is down, such as the model
+ * or GitHub. From then on the supervisor waits before each next item, so an outage costs a few
+ * items and not the whole backlog.
+ */
+export const FAILURE_STREAK = 3;
+
+const ERROR_CHARS = 2000;
+
+/** Waits `ms`, or until the signal fires when that comes first; tests pass a fake. */
+export type StoppableSleep = (ms: number, signal: AbortSignal) => Promise<void>;
+
+/** A `StoppableSleep` on the wall clock. */
+export const wallSleepUnless: StoppableSleep = (ms, signal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+
+/** The part of the Scout the supervisor uses; tests pass a fake. */
+export interface BacklogSource {
+  backlog(): Promise<Backlog>;
+}
+
+/**
+ * Runs the workflow of one item, or resumes it from its checkpoint (`runTask`). Once `drain`
+ * fires the step in flight finishes, its checkpoint is saved and the run returns `interrupted`.
+ */
+export type RunItem = (item: BacklogItem, drain: AbortSignal) => Promise<TaskRunResult>;
+
+/**
+ * What the crew is doing right now, kept from the events it logs: the item in flight and its
+ * step. Every heartbeat carries it.
+ */
+export class Activity {
+  #item: string | undefined;
+  #step: string | undefined;
+
+  /** Takes note of one run log event. */
+  observe(event: RunEvent, fields: RunLogFields): void {
+    if (event === "item.started") {
+      this.#item = fields.item;
+      this.#step = undefined;
+    } else if (event === "item.finished") {
+      this.#item = undefined;
+      this.#step = undefined;
+    } else if (event === "step.started" && typeof fields.detail?.step === "string") {
+      this.#step = fields.detail.step;
+    }
+  }
+
+  /** `{ item, step }`, as far as each is known. */
+  detail(): JsonObject {
+    return {
+      ...(this.#item === undefined ? {} : { item: this.#item }),
+      ...(this.#step === undefined ? {} : { step: this.#step }),
+    };
+  }
+}
+
+export interface SupervisorOptions {
+  /** The log of the run this process works on. */
+  readonly log: RunLog;
+  readonly ledger: Ledger;
+  readonly checkpoints: CheckpointStore;
+  readonly scout: BacklogSource;
+  readonly runItem: RunItem;
+  /** When the run stops taking work. */
+  readonly endAt: Date;
+  /** True when this process takes up a run an earlier one left: logged as `run.resumed`. */
+  readonly resumed: boolean;
+  /** Sleep before a rescan when the backlog is empty. */
+  readonly idleSleepMs: number;
+  /** Fires when the process is asked to stop (SIGTERM). */
+  readonly stop?: AbortSignal;
+  /** Extra detail for each heartbeat (`Activity.detail`). */
+  readonly heartbeatDetail?: () => JsonObject;
+  /** Commits and pushes the run log. Without it the log stays local. */
+  readonly publish?: () => Promise<void>;
+  /** @default 30 minutes */
+  readonly publishIntervalMs?: number;
+  /** The Reporter: writes the morning report when the run ends. */
+  readonly report?: () => Promise<void>;
+  /** The clock. @default the wall clock */
+  readonly now?: () => Date;
+  readonly sleep?: StoppableSleep;
+  /** @default the system timers */
+  readonly timers?: IntervalTimers;
+}
+
+export interface SupervisorResult {
+  /**
+   * `finished`: the end time came and the run is over. `stopped`: the process was asked to stop;
+   * the run is taken up again by the next start.
+   */
+  readonly status: "finished" | "stopped";
+  /** Items that reached the ledger in this process. */
+  readonly items: number;
+}
+
+function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.slice(0, ERROR_CHARS);
+}
+
+/**
+ * The long-running process of a night: resumes what an earlier process left in flight, then
+ * takes the next backlog item that is not in the ledger and runs its workflow, until the end
+ * time. It keeps no state of its own. The run log, the ledger and the checkpoints are on disk, so
+ * a process killed at any moment is replaced by one that carries on.
+ */
+export class Supervisor {
+  readonly #options: SupervisorOptions;
+  readonly #now: () => Date;
+  readonly #sleep: StoppableSleep;
+  readonly #timers: IntervalTimers;
+  /** Fires at the end time and on a request to stop: no new work, the step in flight finishes. */
+  readonly #drain = new AbortController();
+  #items = 0;
+  #failures = 0;
+  #publishedAt = 0;
+  #publishing: Promise<void> | undefined;
+
+  constructor(options: SupervisorOptions) {
+    this.#options = options;
+    this.#now = options.now ?? (() => new Date());
+    this.#sleep = options.sleep ?? wallSleepUnless;
+    this.#timers = options.timers ?? systemTimers;
+  }
+
+  async run(): Promise<SupervisorResult> {
+    const { log, resumed, endAt } = this.#options;
+    log.append(resumed ? "run.resumed" : "run.started", {
+      role: "supervisor",
+      detail: { endAt: endAt.toISOString() },
+    });
+    this.#publishedAt = this.#now().getTime();
+    const unwatch = this.#watch();
+    try {
+      await this.#resumeInFlight();
+      await this.#work();
+    } finally {
+      unwatch();
+    }
+    if (this.#stopRequested()) return { status: "stopped", items: this.#items };
+    await this.#close();
+    return { status: "finished", items: this.#items };
+  }
+
+  #stopRequested(): boolean {
+    return this.#options.stop?.aborted === true;
+  }
+
+  /** The heartbeat, the stop request and the housekeeping timer, until the returned call. */
+  #watch(): () => void {
+    const { log, stop, heartbeatDetail } = this.#options;
+    const drain = () => this.#drain.abort();
+    if (stop?.aborted) drain();
+    stop?.addEventListener("abort", drain, { once: true });
+    const stopHeartbeat = startHeartbeat(log, {
+      timers: this.#timers,
+      ...(heartbeatDetail ? { detail: heartbeatDetail } : {}),
+    });
+    const housekeeping = this.#timers.setInterval(() => this.#tick(), HOUSEKEEPING_INTERVAL_MS);
+    return () => {
+      stop?.removeEventListener("abort", drain);
+      stopHeartbeat();
+      this.#timers.clearInterval(housekeeping);
+    };
+  }
+
+  #tick(): void {
+    this.#open();
+    const due = this.#publishedAt + (this.#options.publishIntervalMs ?? PUBLISH_INTERVAL_MS);
+    if (this.#now().getTime() >= due) void this.#publish();
+  }
+
+  /** True while work may start. At the end time the item in flight is drained. */
+  #open(): boolean {
+    if (this.#now().getTime() >= this.#options.endAt.getTime()) this.#drain.abort();
+    return !this.#drain.signal.aborted;
+  }
+
+  /** The items an earlier process left in flight go first: each continues from its checkpoint. */
+  async #resumeInFlight(): Promise<void> {
+    for (const id of this.#options.checkpoints.items()) {
+      if (!this.#open()) return;
+      const item = this.#inFlight(id);
+      if (item) await this.#runOne(item);
+    }
+  }
+
+  /**
+   * The item of a checkpoint, read from the workflow input saved with it. A checkpoint of an
+   * item in the ledger, or one that cannot be read, is deleted: an unfinished item is then found
+   * by the next scan and starts again from the top, which every step allows.
+   */
+  #inFlight(id: string): BacklogItem | undefined {
+    const { checkpoints, ledger } = this.#options;
+    try {
+      const input = ledger.has(id) ? undefined : checkpoints.load(id)?.input;
+      if (isBacklogItem(input) && input.id === id) return itemFromJson(input);
+    } catch {
+      // Not a checkpoint any more: deleted below.
+    }
+    checkpoints.remove(id);
+    return undefined;
+  }
+
+  async #work(): Promise<void> {
+    while (this.#open()) {
+      const next = await this.#next();
+      if (!this.#open()) return;
+      if (next) await this.#runOne(next);
+      else await this.#idle();
+    }
+  }
+
+  /** Sleeps before the next scan, or the next item, and not past the end time. */
+  #idle(): Promise<void> {
+    const left = this.#options.endAt.getTime() - this.#now().getTime();
+    const ms = Math.max(0, Math.min(this.#options.idleSleepMs, left));
+    return this.#sleep(ms, this.#drain.signal);
+  }
+
+  async #scan(): Promise<Backlog> {
+    try {
+      return await this.#options.scout.backlog();
+    } catch (error) {
+      return { items: [], failures: [{ source: "scout", error: errorText(error) }] };
+    }
+  }
+
+  /** Refreshes the backlog and returns its most urgent item that is not in the ledger. */
+  async #next(): Promise<BacklogItem | undefined> {
+    const { ledger, log } = this.#options;
+    const backlog = await this.#scan();
+    const pending = backlog.items.filter((item) => !ledger.has(item.id));
+    const failures = backlog.failures.map(({ source, error }) => ({ source, error }));
+    log.append("backlog.scanned", {
+      role: "scout",
+      detail: {
+        items: backlog.items.length,
+        pending: pending.length,
+        ...(failures.length === 0 ? {} : { failures }),
+      },
+    });
+    return pending[0];
+  }
+
+  async #runOne(item: BacklogItem): Promise<void> {
+    let outcome: string;
+    try {
+      const result = await this.#options.runItem(item, this.#drain.signal);
+      // Drained: the checkpoint stays, and the item goes on at the next start.
+      if (result.status === "interrupted") return;
+      outcome = result.entry?.outcome ?? "failed";
+    } catch (error) {
+      outcome = this.#crashed(item, error);
+    }
+    this.#items += 1;
+    this.#failures = outcome === "failed" ? this.#failures + 1 : 0;
+    if (this.#failures >= FAILURE_STREAK && this.#open()) await this.#idle();
+  }
+
+  /**
+   * A workflow run that threw instead of ending. The item is recorded as failed, so the loop
+   * moves on to the next one and does not meet the same error forever.
+   */
+  #crashed(item: BacklogItem, error: unknown): string {
+    const { ledger, checkpoints, log } = this.#options;
+    const entry = ledger.record({
+      item: item.id,
+      outcome: "failed",
+      source: item.source,
+      title: item.title,
+      reason: "The workflow run threw an error",
+      lastError: errorText(error),
+    });
+    checkpoints.remove(item.id);
+    log.append("item.finished", {
+      item: item.id,
+      role: "supervisor",
+      detail: { outcome: entry.outcome, error: errorText(error) },
+    });
+    return entry.outcome;
+  }
+
+  /** One publication at a time; a failed one is logged and tried again at the next interval. */
+  #publish(): Promise<void> {
+    this.#publishing ??= this.#publishOnce().finally(() => {
+      this.#publishing = undefined;
+    });
+    return this.#publishing;
+  }
+
+  async #publishOnce(): Promise<void> {
+    const { publish, log } = this.#options;
+    this.#publishedAt = this.#now().getTime();
+    if (!publish) return;
+    try {
+      await publish();
+    } catch (error) {
+      log.append("log.publish.failed", {
+        role: "supervisor",
+        detail: { error: errorText(error) },
+      });
+    }
+  }
+
+  /** The end of the run: the Reporter, `run.finished`, and the whole log pushed. */
+  async #close(): Promise<void> {
+    const reportError = await this.#report();
+    this.#options.log.append("run.finished", {
+      role: "supervisor",
+      detail: {
+        items: this.#items,
+        ...(reportError === undefined ? {} : { reportError }),
+      },
+    });
+    // A publication under way has an older log: this one follows it.
+    await this.#publishing;
+    await this.#publish();
+  }
+
+  async #report(): Promise<string | undefined> {
+    try {
+      await this.#options.report?.();
+      return undefined;
+    } catch (error) {
+      return errorText(error);
+    }
+  }
+}
+
+/** The part of `process` the signal handling uses; tests pass a fake. */
+export interface SignalSource {
+  on(signal: NodeJS.Signals, listener: () => void): unknown;
+  off(signal: NodeJS.Signals, listener: () => void): unknown;
+}
+
+export const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT"];
+
+export interface StopOnSignals {
+  /** Fires at the first signal: the supervisor finishes the current step's checkpoint and exits. */
+  readonly signal: AbortSignal;
+  /** Removes the handlers. */
+  dispose(): void;
+}
+
+/**
+ * Turns SIGTERM and SIGINT into a request to stop. A second signal calls `force`: the process
+ * exits at once, which the checkpoints make as safe as a kill.
+ */
+export function stopOnSignals(source: SignalSource, force: () => void): StopOnSignals {
+  const controller = new AbortController();
+  const handler = () => {
+    if (controller.signal.aborted) force();
+    else controller.abort();
+  };
+  for (const signal of STOP_SIGNALS) source.on(signal, handler);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      for (const signal of STOP_SIGNALS) source.off(signal, handler);
+    },
+  };
+}

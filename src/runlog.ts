@@ -121,7 +121,7 @@ export interface IntervalTimers {
   clearInterval(handle: unknown): void;
 }
 
-const systemTimers: IntervalTimers = {
+export const systemTimers: IntervalTimers = {
   setInterval(callback, ms) {
     // Not a reason to keep the process alive: the supervisor loop is.
     return setInterval(callback, ms).unref();

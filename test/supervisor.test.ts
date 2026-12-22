@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { CheckpointStore } from "../src/checkpoint.ts";
+import { type BacklogItem, itemToJson } from "../src/item.ts";
+import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
+import { RunLog } from "../src/runlog.ts";
+import type { Backlog } from "../src/scout/scout.ts";
+import {
+  Activity,
+  FAILURE_STREAK,
+  HOUSEKEEPING_INTERVAL_MS,
+  PUBLISH_INTERVAL_MS,
+  type RunItem,
+  STOP_SIGNALS,
+  Supervisor,
+  type SupervisorOptions,
+  stopOnSignals,
+  wallSleepUnless,
+} from "../src/supervisor.ts";
+import type { TaskRunResult } from "../src/workflow.ts";
+import { manualTimers, tempDir } from "./helpers.ts";
+
+const START = Date.parse("2026-12-22T20:00:00.000Z");
+const MINUTE = 60_000;
+const IDLE_MS = 5 * MINUTE;
+
+function item(id: string, priority = 2): BacklogItem {
+  return { id, source: "todo", title: `Do ${id}`, detail: "", priority };
+}
+
+const A = item("a");
+const B = item("b");
+
+/** What the fake workflow run of an item does; `merged` when the item has no entry. */
+type Play =
+  LedgerOutcome | "interrupted" | Error | ((drain: AbortSignal) => LedgerOutcome | "interrupted");
+
+interface Scenario {
+  /** What each scan finds; the last entry repeats. An `Error` is a scan that throws. */
+  readonly scans?: readonly (Backlog | readonly BacklogItem[] | Error)[];
+  readonly plays?: Record<string, Play>;
+  /** Minutes from the start to the end time. */
+  readonly endsAfterMinutes?: number;
+  readonly options?: Partial<SupervisorOptions>;
+}
+
+/** A supervisor on a fake Scout and fake workflow runs, with a clock only the test moves. */
+function setup(t: TestContext, scenario: Scenario = {}) {
+  const dir = tempDir(t);
+  let time = START;
+  const now = () => new Date(time);
+  const advance = (ms: number) => {
+    time += ms;
+  };
+  const log = new RunLog({ dir: join(dir, "runs"), runId: "night-test", now });
+  const ledger = new Ledger({ path: join(dir, "ledger.jsonl"), now });
+  const checkpoints = new CheckpointStore({ dir: join(dir, "checkpoints"), now });
+  const { timers, intervals, tick } = manualTimers();
+  const ran: string[] = [];
+  const sleeps: number[] = [];
+  const calls = { scans: 0, reports: 0, publishes: 0 };
+
+  const scans = scenario.scans ?? [[]];
+  const scout = {
+    backlog: async (): Promise<Backlog> => {
+      const scan = scans[Math.min(calls.scans, scans.length - 1)] ?? [];
+      calls.scans += 1;
+      if (scan instanceof Error) throw scan;
+      return "items" in scan ? scan : { items: scan as readonly BacklogItem[], failures: [] };
+    },
+  };
+  const runItem: RunItem = async (work, drain): Promise<TaskRunResult> => {
+    ran.push(work.id);
+    const play = scenario.plays?.[work.id] ?? "merged";
+    if (play instanceof Error) throw play;
+    const outcome = typeof play === "function" ? play(drain) : play;
+    if (outcome === "interrupted") return { status: "interrupted", resumed: false };
+    const entry = ledger.record({ item: work.id, outcome });
+    checkpoints.remove(work.id);
+    return { status: "finished", resumed: false, entry };
+  };
+  const supervisor = new Supervisor({
+    log,
+    ledger,
+    checkpoints,
+    scout,
+    runItem,
+    endAt: new Date(START + (scenario.endsAfterMinutes ?? 8) * MINUTE),
+    resumed: false,
+    idleSleepMs: IDLE_MS,
+    now,
+    timers,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      advance(ms);
+    },
+    report: async () => {
+      calls.reports += 1;
+    },
+    publish: async () => {
+      calls.publishes += 1;
+    },
+    ...scenario.options,
+  });
+  const events = () => log.entries().map((entry) => entry.event);
+  return {
+    supervisor,
+    log,
+    ledger,
+    checkpoints,
+    ran,
+    sleeps,
+    calls,
+    events,
+    advance,
+    tick,
+    intervals,
+    dir,
+  };
+}
+
+test("works through the backlog, the most urgent first, until the end time", async (t) => {
+  const { supervisor, log, ledger, ran, sleeps, calls, events, intervals } = setup(t, {
+    scans: [[A, B]],
+  });
+
+  const result = await supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 2 });
+  assert.deepEqual(ran, ["a", "b"]);
+  assert.deepEqual(
+    ledger.entries().map((entry) => entry.item),
+    ["a", "b"],
+  );
+  // The backlog is empty after that: a sleep, a rescan, and a last sleep that ends at the end time.
+  assert.deepEqual(sleeps, [IDLE_MS, 3 * MINUTE]);
+  assert.deepEqual(events(), [
+    "run.started",
+    "backlog.scanned",
+    "backlog.scanned",
+    "backlog.scanned",
+    "backlog.scanned",
+    "run.finished",
+  ]);
+  const [started, first, , third] = log.entries();
+  assert.deepEqual(started?.detail, { endAt: "2026-12-22T20:08:00.000Z" });
+  assert.equal(started?.role, "supervisor");
+  assert.deepEqual(first?.detail, { items: 2, pending: 2 });
+  assert.deepEqual(third?.detail, { items: 2, pending: 0 });
+  assert.deepEqual(log.entries().at(-1)?.detail, { items: 2 });
+  // The Reporter ran, the log was pushed, and no timer is left behind.
+  assert.deepEqual(calls, { scans: 4, reports: 1, publishes: 1 });
+  assert.equal(intervals.size, 0);
+});
+
+test("a restart resumes the item in flight from its checkpoint before it scans", async (t) => {
+  const fixture = setup(t, { scans: [[A, B]], options: { resumed: true } });
+  const { supervisor, ledger, checkpoints, ran, events } = fixture;
+  const checkpoint = {
+    id: "c1",
+    phase: "after_superstep",
+    superstep: 2,
+    nextNodeIds: [],
+    state: {},
+  };
+  const save = (id: string, input: unknown) =>
+    checkpoints.save({
+      item: id,
+      workflowId: "nightshift-task",
+      workflowRunId: "run-1",
+      input: input as never,
+      checkpoint: checkpoint as never,
+    });
+  save("b", itemToJson(B));
+  // Left by a kill between the ledger entry and the cleanup.
+  save("done", itemToJson(item("done")));
+  ledger.record({ item: "done", outcome: "merged" });
+  // Not the input of a task workflow, and a file that is no checkpoint at all.
+  save("odd", { id: "other" });
+  writeFileSync(checkpoints.pathFor("broken"), "{ not json");
+
+  const result = await supervisor.run();
+
+  assert.equal(result.status, "finished");
+  assert.deepEqual(ran, ["b", "a"]);
+  // The resumed item ran before the first scan, and every leftover checkpoint is gone.
+  assert.deepEqual(events().slice(0, 2), ["run.resumed", "backlog.scanned"]);
+  assert.deepEqual(checkpoints.items(), []);
+});
+
+test("a request to stop drains the item in flight and leaves the run unfinished", async (t) => {
+  const stop = new AbortController();
+  const { supervisor, ran, calls, events, intervals } = setup(t, {
+    scans: [[A, B]],
+    options: { stop: stop.signal },
+    plays: {
+      a: (drain) => {
+        assert.equal(drain.aborted, false);
+        stop.abort();
+        // The step in flight finished and its checkpoint is saved: the workflow returns.
+        return drain.aborted ? "interrupted" : "merged";
+      },
+    },
+  });
+
+  const result = await supervisor.run();
+
+  assert.deepEqual(result, { status: "stopped", items: 0 });
+  assert.deepEqual(ran, ["a"]);
+  assert.deepEqual(events(), ["run.started", "backlog.scanned"]);
+  assert.deepEqual(calls, { scans: 1, reports: 0, publishes: 0 });
+  assert.equal(intervals.size, 0);
+});
+
+test("a stop requested before the start takes no work", async (t) => {
+  const { supervisor, ran, calls } = setup(t, {
+    scans: [[A]],
+    options: { stop: AbortSignal.abort() },
+  });
+
+  assert.deepEqual(await supervisor.run(), { status: "stopped", items: 0 });
+  assert.deepEqual(ran, []);
+  assert.equal(calls.scans, 0);
+});
+
+test("a stop during an idle sleep ends the sleep", async (t) => {
+  const stop = new AbortController();
+  const signals: AbortSignal[] = [];
+  const { supervisor } = setup(t, {
+    options: {
+      stop: stop.signal,
+      sleep: async (_ms, signal) => {
+        signals.push(signal);
+        stop.abort();
+      },
+    },
+  });
+
+  assert.equal((await supervisor.run()).status, "stopped");
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0]?.aborted, true);
+});
+
+test("the end time drains the item in flight, and the run finishes", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    plays: {
+      a: (drain) => {
+        fixture.advance(9 * MINUTE);
+        fixture.tick();
+        return drain.aborted ? "interrupted" : "merged";
+      },
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(fixture.ran, ["a"]);
+  assert.equal(fixture.events().at(-1), "run.finished");
+  assert.equal(fixture.calls.reports, 1);
+});
+
+test("a run that is opened after its end time only closes", async (t) => {
+  const { supervisor, ran, calls, events } = setup(t, { scans: [[A]], endsAfterMinutes: -5 });
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 0 });
+  assert.deepEqual(ran, []);
+  assert.deepEqual(events(), ["run.started", "run.finished"]);
+  assert.deepEqual(calls, { scans: 0, reports: 1, publishes: 1 });
+});
+
+test("an item whose run throws is recorded as failed, and the next one runs", async (t) => {
+  const { supervisor, log, ledger, ran } = setup(t, {
+    scans: [[A, B]],
+    plays: { a: new Error("the checkpoint directory is gone") },
+  });
+
+  const result = await supervisor.run();
+
+  assert.equal(result.items, 2);
+  assert.deepEqual(ran, ["a", "b"]);
+  const { ts: _ts, ...entry } = ledger.get("a") ?? { ts: "" };
+  assert.deepEqual(entry, {
+    item: "a",
+    outcome: "failed",
+    source: "todo",
+    title: "Do a",
+    reason: "The workflow run threw an error",
+    lastError: "the checkpoint directory is gone",
+  });
+  const finished = log.entries().find((line) => line.event === "item.finished");
+  assert.equal(finished?.item, "a");
+  assert.deepEqual(finished?.detail, {
+    outcome: "failed",
+    error: "the checkpoint directory is gone",
+  });
+  assert.equal(ledger.get("b")?.outcome, "merged");
+});
+
+test("after failures in a row the supervisor waits before each next item", async (t) => {
+  const items = ["a", "b", "c", "d", "e"].map((id) => item(id));
+  const { supervisor, ran, sleeps } = setup(t, {
+    scans: [items],
+    endsAfterMinutes: 60,
+    plays: { a: "failed", b: "failed", c: "failed", d: "failed", e: "needs-human" },
+  });
+
+  await supervisor.run();
+
+  assert.equal(FAILURE_STREAK, 3);
+  assert.deepEqual(ran, ["a", "b", "c", "d", "e"]);
+  // One wait after the third failure and one after the fourth; the fifth item ends the streak.
+  assert.deepEqual(sleeps.slice(0, 3), [IDLE_MS, IDLE_MS, IDLE_MS]);
+  assert.equal(sleeps.length, 2 + (60 - 10) / 5);
+});
+
+test("a scan that fails is logged and the backlog is scanned again", async (t) => {
+  const partial: Backlog = { items: [A], failures: [{ source: "sonar", error: "503" }] };
+  const { supervisor, log, ran, sleeps } = setup(t, {
+    scans: [new Error("no workflow"), partial, []],
+  });
+
+  await supervisor.run();
+
+  assert.deepEqual(ran, ["a"]);
+  assert.equal(sleeps[0], IDLE_MS);
+  const scanned = log.entries().filter((line) => line.event === "backlog.scanned");
+  assert.equal(scanned[0]?.role, "scout");
+  assert.deepEqual(scanned[0]?.detail, {
+    items: 0,
+    pending: 0,
+    failures: [{ source: "scout", error: "no workflow" }],
+  });
+  assert.deepEqual(scanned[1]?.detail, {
+    items: 1,
+    pending: 1,
+    failures: [{ source: "sonar", error: "503" }],
+  });
+});
+
+test("the run log is pushed every 30 minutes, one push at a time, and at the end", async (t) => {
+  let release = () => {};
+  const published: string[] = [];
+  const fixture = setup(t, {
+    scans: [[A]],
+    endsAfterMinutes: 45,
+    options: {
+      publish: () => {
+        published.push(fixture.events().at(-1) ?? "");
+        if (published.length > 1) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+    },
+    plays: {
+      a: () => {
+        fixture.advance(PUBLISH_INTERVAL_MS - 1);
+        fixture.tick();
+        assert.equal(published.length, 0);
+        fixture.advance(1);
+        fixture.tick();
+        // Still pushing: the next tick starts no second push.
+        fixture.advance(PUBLISH_INTERVAL_MS);
+        fixture.tick();
+        assert.equal(published.length, 1);
+        return "merged";
+      },
+    },
+  });
+
+  const running = fixture.supervisor.run();
+  // The run is past its end time and waits for the push under way before the last one.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(published.length, 1);
+  release();
+  await running;
+
+  assert.deepEqual(published, ["heartbeat", "run.finished"]);
+  assert.equal(HOUSEKEEPING_INTERVAL_MS < MINUTE, true);
+});
+
+test("a push or a report that fails is logged and does not stop the run", async (t) => {
+  const { supervisor, log } = setup(t, {
+    endsAfterMinutes: 1,
+    options: {
+      publish: () => Promise.reject(new Error("git push failed: no route")),
+      report: () => Promise.reject(new Error("the model is down")),
+    },
+  });
+
+  assert.equal((await supervisor.run()).status, "finished");
+
+  const [finished, failed] = log.entries().slice(-2);
+  assert.equal(finished?.event, "run.finished");
+  assert.deepEqual(finished?.detail, { items: 0, reportError: "the model is down" });
+  assert.equal(failed?.event, "log.publish.failed");
+  assert.deepEqual(failed?.detail, { error: "git push failed: no route" });
+});
+
+test("a run without a publisher or a Reporter still finishes", async (t) => {
+  const dir = tempDir(t);
+  const now = () => new Date(START);
+  const log = new RunLog({ dir, runId: "night-test", now });
+  const supervisor = new Supervisor({
+    log,
+    ledger: new Ledger({ path: join(dir, "ledger.jsonl") }),
+    checkpoints: new CheckpointStore({ dir: join(dir, "checkpoints") }),
+    scout: { backlog: async () => ({ items: [], failures: [] }) },
+    runItem: async () => ({ status: "interrupted", resumed: false }),
+    endAt: new Date(START),
+    resumed: false,
+    idleSleepMs: IDLE_MS,
+    now,
+    timers: manualTimers().timers,
+  });
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 0 });
+  assert.equal(existsSync(log.path), true);
+});
+
+test("heartbeats say what the crew is doing", async (t) => {
+  const activity = new Activity();
+  const fixture = setup(t, {
+    scans: [[A]],
+    options: { heartbeatDetail: () => activity.detail() },
+    plays: {
+      a: () => {
+        activity.observe("item.started", { item: "a" });
+        fixture.tick();
+        activity.observe("step.started", { item: "a", detail: { step: "code" } });
+        activity.observe("tirion.started", { item: "a" });
+        fixture.tick();
+        activity.observe("item.finished", { item: "a" });
+        fixture.tick();
+        return "merged";
+      },
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  const beats = fixture.log.entries().filter((line) => line.event === "heartbeat");
+  assert.deepEqual(
+    beats.map((line) => line.detail),
+    [{ item: "a", beat: 1 }, { item: "a", step: "code", beat: 2 }, { beat: 3 }],
+  );
+});
+
+test("a new item forgets the step of the one before it", () => {
+  const activity = new Activity();
+
+  activity.observe("step.started", { item: "a", detail: { step: "gate" } });
+  activity.observe("item.started", { item: "b" });
+  activity.observe("step.started", { item: "b" });
+
+  assert.deepEqual(activity.detail(), { item: "b" });
+});
+
+test("the wall sleep ends early when its signal fires", async () => {
+  const controller = new AbortController();
+
+  const sleeping = wallSleepUnless(3_600_000, controller.signal);
+  controller.abort();
+  await sleeping;
+  await wallSleepUnless(3_600_000, controller.signal);
+  await wallSleepUnless(0, new AbortController().signal);
+});
+
+test("the first signal asks the supervisor to stop and a second one forces the exit", () => {
+  const source = new EventEmitter();
+  let forced = 0;
+
+  const stop = stopOnSignals(source, () => {
+    forced += 1;
+  });
+
+  assert.deepEqual(STOP_SIGNALS, ["SIGTERM", "SIGINT"]);
+  assert.equal(stop.signal.aborted, false);
+  source.emit("SIGTERM");
+  assert.equal(stop.signal.aborted, true);
+  assert.equal(forced, 0);
+  source.emit("SIGINT");
+  assert.equal(forced, 1);
+  stop.dispose();
+  assert.equal(source.listenerCount("SIGTERM") + source.listenerCount("SIGINT"), 0);
+});
