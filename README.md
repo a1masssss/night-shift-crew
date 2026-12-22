@@ -23,6 +23,8 @@ Nothing merges until SonarQube passes it.
 
 The Scout reads six sources, each with a stable item id so nothing is queued twice: open SonarQube issues and security hotspots, GitHub issues labelled `night-shift`, GitHub Actions workflows whose latest run on the default branch failed, files with low test coverage (`coverage/lcov.info`), `TODO` and `FIXME` comments, and outdated dependencies (patch and minor only). To file a task for the crew, open an issue with the form in `.github/ISSUE_TEMPLATE/night-shift-task.yml`: it asks for what to change, the acceptance criteria and what is out of scope, and applies the `night-shift` label.
 
+[docs/ADDING_A_SOURCE.md](docs/ADDING_A_SOURCE.md) explains how to write, register and test a new source.
+
 Each backlog item runs through one Omega workflow:
 
 ```
