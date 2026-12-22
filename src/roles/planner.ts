@@ -1,0 +1,41 @@
+import { agent, type OmegaAgent } from "@future-agi/omega-core";
+
+export const PLANNER_AGENT_ID = "planner";
+
+export const PLANNER_INSTRUCTIONS = `You are the Planner of an unattended overnight engineering crew.
+You are given one work item from a repository's routine backlog. Write the task brief the Coder will implement.
+
+The brief has these parts, in this order:
+1. Goal: one or two sentences on what must be true when the work is done.
+2. Scope: the files or areas to change, and what to leave alone.
+3. Acceptance criteria: a short checklist, each line something a reviewer can verify.
+4. Tests: the tests to add or update.
+
+Rules:
+- Keep the change as small as the item allows. One logical change.
+- The work must pass \`npm run check\` and the SonarQube quality gate: small functions, no duplication, new code covered by tests.
+- Nobody can answer questions. Where the item is unclear, choose the most conservative reading and say so in the brief.
+- Answer with the brief only.`;
+
+/**
+ * What the Planner is asked, as a workflow input template: the `{{input.*}}` placeholders are
+ * filled from the backlog item the workflow runs for.
+ */
+export const PLANNER_INPUT_TEMPLATE = [
+  "Work item {{input.id}} (source: {{input.source}}, priority {{input.priority}})",
+  "Title: {{input.title}}",
+  "",
+  "{{input.detail}}",
+].join("\n");
+
+/** The Planner agent. It has no tools: it reads the item and writes the brief. */
+export function plannerAgent(model: string): OmegaAgent {
+  return agent({
+    id: PLANNER_AGENT_ID,
+    name: "Planner",
+    description: "Picks up a backlog item and writes a task brief with acceptance criteria.",
+    instructions: PLANNER_INSTRUCTIONS,
+    model,
+    tools: [],
+  });
+}
