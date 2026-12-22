@@ -263,8 +263,8 @@ test("a cleanup with nobody to warn stays silent", async () => {
     run: async () => FAIL,
   });
 
-  await workspace.release(ITEM);
-  await workspace.remove({ branch: "main", worktree: WORKTREE });
+  await assert.doesNotReject(workspace.release(ITEM));
+  await assert.doesNotReject(workspace.remove({ branch: "main", worktree: WORKTREE }));
 });
 
 test("the worktree path and the branch come from the item id alone", () => {
