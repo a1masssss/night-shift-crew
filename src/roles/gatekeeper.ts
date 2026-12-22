@@ -1,11 +1,6 @@
-import {
-  agent,
-  type ModelProvider,
-  type OmegaAgent,
-  type RunOutput,
-  runAgent,
-} from "@future-agi/omega-core";
+import { agent, type OmegaAgent } from "@future-agi/omega-core";
 import type { BacklogItem } from "../item.ts";
+import { type AskOptions, askAgent } from "./ask.ts";
 
 export const GATEKEEPER_AGENT_ID = "gatekeeper";
 
@@ -60,30 +55,10 @@ export function reviewInput(request: ReviewRequest): string {
 /** Writes the review note of a red gate; tests pass a fake. */
 export type Reviewer = (request: ReviewRequest) => Promise<string>;
 
-export interface ReviewerOptions {
-  /** The Gatekeeper agent (`gatekeeperAgent`). */
-  readonly agent: OmegaAgent;
-  /** The model providers the agent's model is served by; tests pass a fake. */
-  readonly providers?: readonly ModelProvider[];
-  /**
-   * Makes the signal that stops one note, such as `() => AbortSignal.timeout(120_000)`.
-   * @default a note is not stopped
-   */
-  readonly signal?: () => AbortSignal;
-}
-
-function contentText(content: RunOutput["content"]): string {
-  if (typeof content === "string") return content;
-  return content.map((part) => (part.type === "text" ? part.text : "")).join("");
-}
+/** The Gatekeeper agent (`gatekeeperAgent`) and how one note is run. */
+export type ReviewerOptions = AskOptions;
 
 /** A `Reviewer` that runs the Gatekeeper agent once for each note. */
 export function createReviewer(options: ReviewerOptions): Reviewer {
-  return async (request) => {
-    const output = await runAgent(options.agent, reviewInput(request), {
-      ...(options.providers ? { providers: options.providers } : {}),
-      ...(options.signal ? { run: { signal: options.signal() } } : {}),
-    });
-    return contentText(output.content).trim();
-  };
+  return (request) => askAgent(options, reviewInput(request));
 }
