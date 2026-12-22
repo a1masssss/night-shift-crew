@@ -6,6 +6,9 @@ import {
   createGatekeeper,
   GIVE_UP_MARKER,
   type GitHubApi,
+  gitCredentialArgs,
+  gitCredentialEnv,
+  githubRemote,
   pullRequestBody,
   pullRequestTitle,
   pushArgs,
@@ -226,6 +229,13 @@ test("the push sends the branch with a credential that is in no argument", () =>
   // The helpers of the machine are dropped first, then the one that reads the environment.
   assert.deepEqual(args.slice(0, 3), ["-c", "credential.helper=", "-c"]);
   assert.match(String(args[3]), /^credential\.helper=!f\(\) \{ .*"\$GITHUB_TOKEN"; \}; f$/);
+  assert.deepEqual(args.slice(0, 4), gitCredentialArgs());
+});
+
+test("a git command reaches GitHub with the token in its environment only", () => {
+  assert.deepEqual(gitCredentialEnv(TOKEN), { GITHUB_TOKEN: TOKEN, GIT_TERMINAL_PROMPT: "0" });
+  assert.ok(!gitCredentialArgs().join(" ").includes(TOKEN));
+  assert.equal(githubRemote("acme/app"), REMOTE);
 });
 
 test("open_pr pushes the branch and opens its pull request against main", async () => {

@@ -71,13 +71,30 @@ const CREDENTIAL_HELPER =
   '!f() { test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "$GITHUB_TOKEN"; }; f';
 
 /**
+ * The git options that make a command answer an HTTPS remote with `GITHUB_TOKEN` from its own
+ * environment. An empty value first: no helper of the machine is asked for, or told, a credential.
+ */
+export function gitCredentialArgs(): string[] {
+  return ["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`];
+}
+
+/** The environment of a git command that talks to GitHub with the token, and never prompts. */
+export function gitCredentialEnv(token: string): Record<string, string> {
+  return { GITHUB_TOKEN: token, GIT_TERMINAL_PROMPT: "0" };
+}
+
+/** The HTTPS URL of a GitHub repository (`owner/name`), as a git remote. */
+export function githubRemote(repo: string): string {
+  return `https://github.com/${repo}.git`;
+}
+
+/**
  * The `git push` of an item's branch. The branch belongs to the crew and the worktree is its
  * source of truth, so a branch the Coder rewrote replaces what was pushed before.
  */
 export function pushArgs(remote: string, branch: string): string[] {
   return [
-    // An empty value first: no helper of the machine is asked for, or told, a credential.
-    ...["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`],
+    ...gitCredentialArgs(),
     ...["push", "--force", remote, `refs/heads/${branch}:refs/heads/${branch}`],
   ];
 }
@@ -184,7 +201,7 @@ export class CrewGatekeeper implements Gatekeeper {
       const result = await this.#options.run("git", pushArgs(this.#options.remote, branch), {
         cwd: worktree,
         timeoutMs: PUSH_TIMEOUT_MS,
-        env: { GITHUB_TOKEN: this.#options.token, GIT_TERMINAL_PROMPT: "0" },
+        env: gitCredentialEnv(this.#options.token),
       });
       if (result.exitCode === 0) return;
       if (attempt >= PUSH_ATTEMPTS) {
@@ -367,7 +384,7 @@ export function createGatekeeper(setup: GatekeeperSetup): CrewGatekeeper {
     sonar: new SonarClient({ sonar: config.sonar, token: secrets.sonarqubeToken, ...shared }),
     run: setup.run,
     token: secrets.githubToken,
-    remote: `https://github.com/${config.target.repo}.git`,
+    remote: githubRemote(config.target.repo),
     gateTimeoutMs: config.limits.gateTimeoutMinutes * 60_000,
     gatePollMs: config.limits.gatePollSeconds * 1000,
     ...(setup.reviewer ? { reviewer: setup.reviewer } : {}),
