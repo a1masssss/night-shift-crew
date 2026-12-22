@@ -31,8 +31,11 @@ const SOURCE_CHARS = 300;
 /**
  * A marker that starts a comment: after `//`, `/*`, `#`, `--`, an HTML comment opener, or the
  * `*` that continues a block comment. An owner in brackets and the colon after it are skipped.
+ * The text starts at the first character that is no space, colon or dash, so the skipped run and
+ * the text never compete for a character.
  */
-const COMMENT = /(\/\/|\/\*|<!--|#|--|^\s*\*)\s*(TODO|FIXME)\b(?:\([^)]*\))?[\s:-]*(.*)$/;
+const COMMENT =
+  /(\/\/|\/\*|<!--|#|--|^\s*\*)\s*(TODO|FIXME)\b(?:\([^)]*\))?[\s:-]*((?:[^\s:-].*)?)$/;
 
 /** Prose files: a marker there is a heading or a sentence, not a comment in code. */
 const PROSE_FILE = /\.(md|mdx|markdown|txt|rst)$/i;

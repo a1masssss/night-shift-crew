@@ -55,6 +55,41 @@ test("a marker that is not a comment is not work", () => {
   assert.equal(found("# TODO", "CHANGES.txt"), undefined);
 });
 
+test("what follows a marker is its text, without the owner and the punctuation before it", () => {
+  const text = (line: string) => todoComment("src/a.ts", 1, line)?.text;
+
+  assert.equal(text("// TODO(alice) tidy up"), "tidy up");
+  assert.equal(text("// TODO(alice)"), "");
+  assert.equal(text("// TODO()"), "");
+  assert.equal(text("// TODO (alice): tidy up"), "(alice): tidy up");
+  assert.equal(text("// TODO(alice: tidy up"), "(alice: tidy up");
+  assert.equal(text("\t  //   TODO  :: --  tidy   up  "), "tidy   up");
+  assert.equal(text("// FIXME: a - b: c"), "a - b: c");
+  assert.equal(text("//TODO:"), "");
+  assert.equal(text("// TODO :-  "), "");
+  assert.equal(text("// TODO\r"), "");
+  assert.equal(text("// TODO: lost\r// FIXME: kept"), "kept");
+});
+
+test("a line that only resembles a marker comment has none", () => {
+  const found = (text: string) => todoComment("src/a.ts", 1, text);
+
+  assert.equal(found(""), undefined);
+  assert.equal(found("const x = 1;"), undefined);
+  assert.equal(found("// TODOS: tidy up"), undefined);
+  assert.equal(found("// TODO_tidy up"), undefined);
+  assert.equal(found("// todo: tidy up"), undefined);
+  assert.equal(found("// TODO: tidy up\r"), undefined);
+});
+
+test("a long run of space before text that cannot match is still read right", () => {
+  const space = " ".repeat(50_000);
+
+  assert.equal(todoComment("src/a.ts", 1, `// TODO${space}x\rx`), undefined);
+  assert.equal(todoComment("src/a.ts", 1, `// TODO${space}x`)?.text, "x");
+  assert.equal(todoComment("src/a.ts", 1, `// TODO${space}`)?.text, "");
+});
+
 test("a comment keeps its line of the file, cut when it is long", () => {
   const comment = todoComment("src/a.ts", 3, `   // TODO: ${"x".repeat(400)}  `);
 
