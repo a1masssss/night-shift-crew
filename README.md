@@ -33,6 +33,8 @@ plan → code → verify → open_pr → gate → merge → record
 
 `verify` runs `npm run check` in the worktree. `gate` polls the SonarQube quality gate and the GitHub checks of the pull request. Anything that is not green goes through `revise`, which hands the failure back to Tirion in the same session. After 3 revise rounds the pull request is closed, the item is labelled `needs-human` and the reason is recorded.
 
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) follows one item through this workflow as a sequence diagram, with every checkpoint write and what a `kill -9` leaves behind.
+
 Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger, merged or given up, its worktree and its local `night/...` branch are removed, by force and for that item alone; the pull request and the remote branch stay. The cleanup is safe to repeat after a kill, and what it cannot remove is logged as `worktree.cleanup.failed` without changing how the item ended.
 
 The supervisor loops over the backlog until the configured end time, then runs the Reporter.
