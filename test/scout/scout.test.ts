@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseConfig, SOURCE_NAMES, type SourceName } from "../../src/config.ts";
+import type { BacklogItem } from "../../src/item.ts";
+import {
+  createScout,
+  createSources,
+  DEFAULT_SOURCE_TIMEOUT_MS,
+  defineScoutWorkflow,
+  readScan,
+  SCOUT_WORKFLOW_ID,
+  Scout,
+  sourceTool,
+} from "../../src/scout/scout.ts";
+import type { WorkSource } from "../../src/scout/source.ts";
+import type { RunCommand } from "../../src/worktree.ts";
+import { fakeFetch } from "../helpers.ts";
+
+function item(id: string, priority: number, source = "todo"): BacklogItem {
+  return { id, source, title: `Do ${id}`, detail: "", priority };
+}
+
+/** A source that yields what it is given, or fails with it, and counts its scans. */
+function fakeSource(name: SourceName, result: readonly BacklogItem[] | Error | string) {
+  const scans = { count: 0 };
+  const source: WorkSource = {
+    name,
+    collect: async () => {
+      scans.count += 1;
+      if (Array.isArray(result)) return [...result];
+      throw result;
+    },
+  };
+  return { source, scans };
+}
+
+test("a source is a read-only Omega tool with a time limit", () => {
+  const { source } = fakeSource("github-issues", []);
+
+  const definition = sourceTool(source);
+
+  assert.equal(definition.name, "nightshift_scout_github_issues");
+  assert.match(definition.description, /github-issues source/);
+  assert.deepEqual(definition.annotations, {
+    readOnly: true,
+    timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
+  });
+  assert.equal(sourceTool(source, 9).annotations?.timeoutMs, 9);
+  assert.equal(DEFAULT_SOURCE_TIMEOUT_MS, 300_000);
+});
+
+test("the scan is a workflow with one tool step for each source", () => {
+  const sources = [fakeSource("sonar", []).source, fakeSource("github-issues", []).source];
+
+  const { workflow, tools } = defineScoutWorkflow(sources);
+
+  assert.equal(workflow.id, SCOUT_WORKFLOW_ID);
+  assert.deepEqual(
+    workflow.nodes.map((node) => [node.id, node.kind]),
+    [
+      ["input", "input"],
+      ["sonar", "tool"],
+      ["github_issues", "tool"],
+      ["final", "output"],
+    ],
+  );
+  assert.deepEqual(
+    tools.map((definition) => definition.name),
+    ["nightshift_scout_sonar", "nightshift_scout_github_issues"],
+  );
+});
+
+test("the backlog is every source's items, the most urgent first", async () => {
+  const sonar = fakeSource("sonar", [item("sonar-issue-a", 2, "sonar"), item("hot", 0, "sonar")]);
+  const issues = fakeSource("github-issues", [item("github-issue-7", 1, "github-issues")]);
+  const todo = fakeSource("todo", [item("todo-x", 4), item("todo-y", 2)]);
+  const scout = new Scout({ sources: [sonar.source, issues.source, todo.source] });
+
+  const backlog = await scout.backlog();
+
+  assert.deepEqual(
+    backlog.items.map((found) => found.id),
+    ["hot", "github-issue-7", "sonar-issue-a", "todo-y", "todo-x"],
+  );
+  assert.deepEqual(backlog.items[0], item("hot", 0, "sonar"));
+  assert.deepEqual(backlog.failures, []);
+  assert.deepEqual(scout.sources, ["sonar", "github-issues", "todo"]);
+  assert.deepEqual([sonar.scans.count, issues.scans.count, todo.scans.count], [1, 1, 1]);
+});
+
+test("an item two sources found is queued once", async () => {
+  const first = fakeSource("sonar", [item("shared", 3, "sonar")]);
+  const second = fakeSource("todo", [item("shared", 0), item("shared", 1), item("own", 5)]);
+
+  const backlog = await new Scout({ sources: [first.source, second.source] }).backlog();
+
+  assert.deepEqual(backlog.items, [item("shared", 3, "sonar"), item("own", 5)]);
+});
+
+test("a source that fails is reported and the others are still scanned", async () => {
+  const down = fakeSource("sonar", new Error("SonarQube GET /api/issues/search failed: 503"));
+  const odd = fakeSource("coverage", "no report");
+  const todo = fakeSource("todo", [item("todo-x", 4)]);
+  const scout = new Scout({ sources: [down.source, odd.source, todo.source] });
+
+  const backlog = await scout.backlog();
+
+  assert.deepEqual(backlog.items, [item("todo-x", 4)]);
+  assert.deepEqual(backlog.failures, [
+    { source: "sonar", error: "SonarQube GET /api/issues/search failed: 503" },
+    { source: "coverage", error: "no report" },
+  ]);
+  assert.equal(todo.scans.count, 1);
+});
+
+test("what a source yields that is not an item is left out", async () => {
+  const broken = { id: "", source: "todo", title: "No id", detail: "", priority: 1 };
+  const { source } = fakeSource("todo", [broken, item("todo-x", 4)]);
+
+  const backlog = await new Scout({ sources: [source] }).backlog();
+
+  assert.deepEqual(backlog.items, [item("todo-x", 4)]);
+});
+
+test("every source can be scanned in one run, and each scan starts anew", async () => {
+  const sources = SOURCE_NAMES.map((name, index) => fakeSource(name, [item(`${name}-1`, index)]));
+  const scout = new Scout({ sources: sources.map(({ source }) => source) });
+
+  const first = await scout.backlog();
+  const second = await scout.backlog();
+
+  assert.deepEqual(
+    first.items.map((found) => found.id),
+    SOURCE_NAMES.map((name) => `${name}-1`),
+  );
+  assert.deepEqual(second, first);
+  assert.deepEqual(
+    sources.map(({ scans }) => scans.count),
+    [2, 2, 2, 2, 2],
+  );
+});
+
+test("a scout without sources has an empty backlog", async () => {
+  assert.deepEqual(await new Scout({ sources: [] }).backlog(), { items: [], failures: [] });
+});
+
+test("a step that failed, or never ran, is a failure of its source", () => {
+  const sources = (["sonar", "coverage", "todo", "dependencies"] as const).map(
+    (name) => fakeSource(name, []).source,
+  );
+
+  const backlog = readScan(
+    {
+      status: "failed",
+      steps: [
+        {
+          nodeId: "sonar",
+          status: "succeeded",
+          toolResult: { content: { source: "sonar", items: [item("hot", 0, "sonar"), "junk"] } },
+        },
+        { nodeId: "coverage", status: "failed", error: "Tool timed out after 300000 ms." },
+        { nodeId: "todo", status: "skipped" },
+      ],
+    },
+    sources,
+  );
+
+  assert.deepEqual(backlog.items, [item("hot", 0, "sonar")]);
+  assert.deepEqual(backlog.failures, [
+    { source: "coverage", error: "Tool timed out after 300000 ms." },
+    { source: "todo", error: "The source's step ended skipped" },
+    { source: "dependencies", error: "The scan ended failed before this source" },
+  ]);
+});
+
+const CONFIG = parseConfig({
+  target: { repo: "acme/app", path: "/repo" },
+  sonar: { projectKey: "acme_app" },
+});
+
+const SECRETS = { githubToken: "github-credential", sonarqubeToken: "sonar-credential" };
+
+/** The target repository as the five sources see it: two APIs, two programs and a report. */
+function fakeTarget() {
+  const { fetch, requests } = fakeFetch({
+    "/api/issues/search": {
+      json: {
+        paging: { total: 1 },
+        issues: [
+          {
+            key: "AZx1",
+            rule: "typescript:S1481",
+            severity: "MAJOR",
+            type: "CODE_SMELL",
+            component: "acme_app:src/list.ts",
+            line: 12,
+            message: "Remove this unused variable.",
+          },
+        ],
+      },
+    },
+    "/api/hotspots/search": { json: { paging: { total: 0 }, hotspots: [] } },
+    "/repos/acme/app/issues?": {
+      json: [{ number: 7, title: "Handle the empty list", body: "It crashes.", html_url: "u" }],
+    },
+  });
+  const commands: string[] = [];
+  const outputs: Record<string, string> = {
+    git: ["src/list.ts", "3", "// FIXME: off by one"].join("\0"),
+    npm: JSON.stringify({ left: { current: "1.2.3", wanted: "1.2.4", latest: "1.2.4" } }),
+  };
+  const run: RunCommand = async (command, args, options) => {
+    commands.push([command, args[0], options.cwd].join(" "));
+    return { exitCode: 0, stdout: outputs[command] ?? "", stderr: "" };
+  };
+  const readText = () =>
+    ["SF:src/list.ts", "DA:1,1", "DA:2,0", "DA:3,0", "end_of_record"].join("\n");
+  return { setup: { config: CONFIG, secrets: SECRETS, run, fetch, readText }, requests, commands };
+}
+
+test("the scout of a configuration scans every enabled source", async () => {
+  const { setup, requests, commands } = fakeTarget();
+
+  const scout = createScout({ ...setup, sleep: async () => {} });
+  const backlog = await scout.backlog();
+
+  assert.deepEqual(scout.sources, [...SOURCE_NAMES]);
+  assert.deepEqual(backlog.failures, []);
+  assert.deepEqual(
+    backlog.items.map((found) => [found.priority, found.source, found.title]),
+    [
+      [1, "sonar", "Remove this unused variable. (src/list.ts)"],
+      [1, "github-issues", "Handle the empty list"],
+      [3, "coverage", "Cover src/list.ts with tests (33.3% of its lines are run)"],
+      [3, "todo", "FIXME in src/list.ts: off by one"],
+      [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
+    ],
+  );
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 5);
+  assert.deepEqual(
+    requests.map((request) => [request.url.split("?")[0], request.headers.Authorization]),
+    [
+      ["https://sonarcloud.io/api/issues/search", "Bearer sonar-credential"],
+      ["https://sonarcloud.io/api/hotspots/search", "Bearer sonar-credential"],
+      ["https://api.github.com/repos/acme/app/issues", "Bearer github-credential"],
+    ],
+  );
+  assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
+});
+
+test("only the sources the configuration enables are made", () => {
+  const { setup } = fakeTarget();
+  const config = { ...CONFIG, sources: ["todo", "coverage"] as const };
+
+  const sources = createSources({ ...setup, config });
+
+  assert.deepEqual(
+    sources.map((source) => source.name),
+    ["todo", "coverage"],
+  );
+  assert.deepEqual(
+    createSources({ config, secrets: SECRETS, run: setup.run }).map((source) => source.name),
+    ["todo", "coverage"],
+  );
+});
