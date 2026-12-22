@@ -21,8 +21,17 @@ const WORKTREE = join(WORKTREES, "todo-1");
 const OK: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
 const FAIL: CommandResult = { exitCode: 128, stdout: "", stderr: "fatal: no" };
 
-/** A fake git: answers each command line by the first matching rule, and logs it. */
-function fakeGit(rules: Record<string, CommandResult>) {
+const LOCKFILE = join(WORKTREE, "package-lock.json");
+const MODULES = join(WORKTREE, "node_modules");
+const MARKER = join(MODULES, ".package-lock.json");
+const INSTALL = "npm ci --ignore-scripts --no-audit --no-fund";
+const READY = { "symbolic-ref": { ...OK, stdout: "night/todo-1\n" } };
+
+/**
+ * A fake git and npm: answers each command line by the first matching rule, and logs it. Only
+ * the paths in `files` exist.
+ */
+function fakeGit(rules: Record<string, CommandResult>, files: readonly string[] = []) {
   const calls: string[] = [];
   const cwds: string[] = [];
   const removed: string[] = [];
@@ -30,6 +39,7 @@ function fakeGit(rules: Record<string, CommandResult>) {
     repoPath: "/repo",
     worktreesDir: WORKTREES,
     removeDir: (path) => void removed.push(path),
+    exists: (path) => files.includes(path),
     run: async (command, args, options) => {
       const line = [command, ...args].join(" ");
       calls.push(line);
@@ -108,6 +118,49 @@ test("a failed git worktree add is an error with git's words", async () => {
   );
 });
 
+test("a worktree with a lockfile gets its own dependencies, as CI installs them", async () => {
+  const { workspace, calls, cwds, removed } = fakeGit(READY, [LOCKFILE]);
+
+  await workspace.prepare(ITEM);
+
+  assert.deepEqual(calls, [`git -C ${WORKTREE} symbolic-ref --short HEAD`, INSTALL]);
+  assert.equal(cwds.at(-1), WORKTREE);
+  assert.deepEqual(removed, []);
+});
+
+test("dependencies that are whole are not installed again", async () => {
+  const { workspace, calls } = fakeGit(READY, [LOCKFILE, MARKER]);
+
+  await workspace.prepare(ITEM);
+
+  assert.deepEqual(calls, [`git -C ${WORKTREE} symbolic-ref --short HEAD`]);
+});
+
+test("a failed install leaves no half-filled node_modules and the item goes on", async () => {
+  const { workspace, removed } = fakeGit({ ...READY, "npm ci": FAIL }, [LOCKFILE]);
+
+  assert.deepEqual(await workspace.prepare(ITEM), { branch: "night/todo-1", worktree: WORKTREE });
+  assert.deepEqual(removed, [MODULES]);
+});
+
+test("a merged item's worktree is removed", async () => {
+  const { workspace, calls, removed } = fakeGit({});
+
+  await workspace.release(ITEM, true);
+
+  assert.deepEqual(calls, [`git worktree remove --force ${WORKTREE}`, "git worktree prune"]);
+  assert.deepEqual(removed, [WORKTREE]);
+});
+
+test("an item that was not merged keeps its worktree and loses its dependencies", async () => {
+  const { workspace, calls, removed } = fakeGit({});
+
+  await workspace.release(ITEM, false);
+
+  assert.deepEqual(calls, []);
+  assert.deepEqual(removed, [MODULES]);
+});
+
 test("the worktree path comes from the item id alone", () => {
   const { workspace } = fakeGit({});
 
@@ -138,22 +191,26 @@ test("a failed check reports the end of its output", async () => {
   assert.equal(outputTail({ exitCode: 1, stdout: "abcdef", stderr: "" }, 3), "def");
 });
 
-test("the check command can be configured", async () => {
+test("the check and install commands can be configured", async () => {
   const calls: string[] = [];
   const workspace = new GitWorkspace({
     repoPath: "/repo",
     worktreesDir: WORKTREES,
     checkCommand: ["make", "check"],
     checkTimeoutMs: 5,
+    installCommand: ["make", "deps"],
+    installTimeoutMs: 7,
+    exists: (path) => path === LOCKFILE,
     run: async (command, args, options) => {
       calls.push(`${command} ${args.join(" ")} ${options.timeoutMs}`);
-      return OK;
+      return { ...OK, stdout: "night/todo-1\n" };
     },
   });
 
   await workspace.check(WORKTREE);
+  await workspace.prepare(ITEM);
 
-  assert.deepEqual(calls, ["make check 5"]);
+  assert.deepEqual(calls.toSpliced(1, 1), ["make check 5", "make deps 7"]);
 });
 
 test("the sandbox runner runs each command in the sandbox, relative to its root", async () => {

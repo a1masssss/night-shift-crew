@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { Sandbox } from "@future-agi/omega-core";
 import { type BacklogItem, itemBranch, itemSlug } from "./item.ts";
@@ -53,14 +53,37 @@ export interface CheckResult {
 
 /** What the workflow needs from git and the local checks; tests pass a fake. */
 export interface Workspace {
-  /** Makes sure the item's worktree exists on its branch. Safe to call again. */
+  /**
+   * Makes sure the item's worktree exists on its branch, with its dependencies installed. Safe
+   * to call again.
+   */
   prepare(item: BacklogItem): Promise<ItemWorkspace>;
   /** Runs the local checks in a worktree. */
   check(worktree: string): Promise<CheckResult>;
+  /**
+   * Frees what a finished item's worktree holds. A merged item's worktree is removed. Any other
+   * keeps its files for the human who takes it up, and loses only its installed dependencies.
+   * The branch stays either way. Safe to call again.
+   */
+  release(item: BacklogItem, merged: boolean): Promise<void>;
 }
 
 export const DEFAULT_CHECK_COMMAND: readonly string[] = ["npm", "run", "check"];
 export const DEFAULT_CHECK_TIMEOUT_MS = 15 * 60_000;
+/** As in CI: the lockfile's versions exactly, and no install script runs unattended. */
+export const DEFAULT_INSTALL_COMMAND: readonly string[] = [
+  "npm",
+  "ci",
+  "--ignore-scripts",
+  "--no-audit",
+  "--no-fund",
+];
+export const DEFAULT_INSTALL_TIMEOUT_MS = 10 * 60_000;
+/** What makes a worktree an npm project whose dependencies can be installed. */
+export const LOCKFILE = "package-lock.json";
+export const DEPENDENCIES_DIR = "node_modules";
+/** npm writes this file when an install is complete: with it, `node_modules` is whole. */
+export const INSTALL_MARKER = join(DEPENDENCIES_DIR, ".package-lock.json");
 export const DEFAULT_BASE_REF = "origin/main";
 const GIT_TIMEOUT_MS = 120_000;
 const OUTPUT_TAIL_CHARS = 6000;
@@ -77,8 +100,14 @@ export interface GitWorkspaceOptions {
   readonly checkCommand?: readonly string[];
   /** @default 15 minutes */
   readonly checkTimeoutMs?: number;
+  /** Installs a worktree's dependencies, program first. @default npm ci --ignore-scripts */
+  readonly installCommand?: readonly string[];
+  /** @default 10 minutes */
+  readonly installTimeoutMs?: number;
   /** Deletes what a killed `git worktree add` left behind; tests pass a fake. */
   readonly removeDir?: (path: string) => void;
+  /** Whether a file is there; tests pass a fake. */
+  readonly exists?: (path: string) => boolean;
 }
 
 /** The end of a command's output, standard output first. */
@@ -90,6 +119,7 @@ export function outputTail(result: CommandResult, chars: number = OUTPUT_TAIL_CH
 /**
  * One git worktree per item, on branch `night/<item-id>`. Both names come from the item id, so
  * the step that was running when the process died finds the same worktree when it runs again.
+ * Each worktree has its own installed dependencies, which go when the item is finished.
  */
 export class GitWorkspace implements Workspace {
   readonly #options: GitWorkspaceOptions;
@@ -106,7 +136,18 @@ export class GitWorkspace implements Workspace {
 
   async prepare(item: BacklogItem): Promise<ItemWorkspace> {
     const workspace = { branch: itemBranch(item.id), worktree: this.pathFor(item.id) };
-    if (await this.#isReady(workspace)) return workspace;
+    if (!(await this.#isReady(workspace))) await this.#add(workspace);
+    await this.#install(workspace.worktree);
+    return workspace;
+  }
+
+  async release(item: BacklogItem, merged: boolean): Promise<void> {
+    const worktree = this.pathFor(item.id);
+    if (merged) await this.#clear(worktree);
+    else this.#removeDir(join(worktree, DEPENDENCIES_DIR));
+  }
+
+  async #add(workspace: ItemWorkspace): Promise<void> {
     await this.#clear(workspace.worktree);
     const add = (await this.#branchExists(workspace.branch))
       ? ["worktree", "add", workspace.worktree, workspace.branch]
@@ -122,7 +163,28 @@ export class GitWorkspace implements Workspace {
     if (added.exitCode !== 0) {
       throw new Error(`git worktree add failed for ${workspace.branch}: ${outputTail(added)}`);
     }
-    return workspace;
+  }
+
+  /**
+   * Installs the worktree's own dependencies, unless they are whole already. The Coder then
+   * finds `node_modules` where it looks for it, and an item that changes a dependency is checked
+   * against that change. An install that was killed has no marker and runs again. One that
+   * fails leaves no half-filled `node_modules`: the worktree then resolves the packages of the
+   * checkout around it, and the item goes on.
+   */
+  async #install(worktree: string): Promise<void> {
+    const exists = this.#options.exists ?? existsSync;
+    if (!exists(join(worktree, LOCKFILE)) || exists(join(worktree, INSTALL_MARKER))) return;
+    const [command = "npm", ...args] = this.#options.installCommand ?? DEFAULT_INSTALL_COMMAND;
+    const installed = await this.#options.run(command, args, {
+      cwd: worktree,
+      timeoutMs: this.#options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS,
+    });
+    if (installed.exitCode !== 0) this.#removeDir(join(worktree, DEPENDENCIES_DIR));
+  }
+
+  #removeDir(path: string): void {
+    (this.#options.removeDir ?? removeDirectory)(path);
   }
 
   async check(worktree: string): Promise<CheckResult> {
@@ -151,7 +213,7 @@ export class GitWorkspace implements Workspace {
   /** Removes a half-made worktree, so `git worktree add` starts from nothing. */
   async #clear(worktree: string): Promise<void> {
     await this.#git(["worktree", "remove", "--force", worktree]);
-    (this.#options.removeDir ?? removeDirectory)(worktree);
+    this.#removeDir(worktree);
     await this.#git(["worktree", "prune"]);
   }
 
