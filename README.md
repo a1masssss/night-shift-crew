@@ -21,7 +21,7 @@ Nothing merges until SonarQube passes it.
 | Gatekeeper | Omega tools plus agent | Runs the local checks, opens the pull request, waits for the SonarQube gate, merges or sends the findings back. |
 | Reporter | Omega agent | Writes the morning report. |
 
-The Scout reads five sources, each with a stable item id so nothing is queued twice: open SonarQube issues and security hotspots, GitHub issues labelled `night-shift`, files with low test coverage (`coverage/lcov.info`), `TODO` and `FIXME` comments, and outdated dependencies (patch and minor only).
+The Scout reads six sources, each with a stable item id so nothing is queued twice: open SonarQube issues and security hotspots, GitHub issues labelled `night-shift`, GitHub Actions workflows whose latest run on the default branch failed, files with low test coverage (`coverage/lcov.info`), `TODO` and `FIXME` comments, and outdated dependencies (patch and minor only).
 
 Each backlog item runs through one Omega workflow:
 
@@ -132,14 +132,14 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. |
-| `sources` | all | Any of `sonar`, `github-issues`, `coverage`, `todo`, `dependencies`. |
+| `sources` | all | Any of `sonar`, `github-issues`, `github-ci`, `coverage`, `todo`, `dependencies`. |
 
 Secrets come from the environment only and are listed in [.env.example](.env.example):
 
 | Variable | Used for |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | The model of the Omega agents and of Tirion. |
-| `GITHUB_TOKEN` | Pull requests, merges and pushes on the target repository. |
+| `GITHUB_TOKEN` | Pull requests, merges and pushes on the target repository, and reading its issues and workflow runs. |
 | `SONARQUBE_TOKEN` | Issues, hotspots, measures and the quality gate. |
 | `OMEGA_MODEL` | Optional. Model of the Omega agents; the default is an `anthropic:` model. |
 | `REPORT_ISSUE` | Optional. `1` also posts the morning report as a GitHub issue. |

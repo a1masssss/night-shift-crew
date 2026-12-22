@@ -567,6 +567,13 @@ test("scout reports a source that failed and asks only for the credentials it ne
   assert.deepEqual(sonar.err, [
     "Invalid configuration:\n- environment variable SONARQUBE_TOKEN is not set",
   ]);
+
+  // Two sources read with the GitHub credential: it is asked for once.
+  const github = setup(t, { env: {}, sources: ["github-issues", "github-ci", "todo"] });
+  assert.equal(await main(["scout"], github.context), EXIT_CONFIG);
+  assert.deepEqual(github.err, [
+    "Invalid configuration:\n- environment variable GITHUB_TOKEN is not set",
+  ]);
 });
 
 test("report writes and pushes the report of the run on disk, and logs nothing", async (t) => {

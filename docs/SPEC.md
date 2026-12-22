@@ -27,9 +27,10 @@ Each source yields items `{ id, source, title, detail, priority }` with a stable
 
 1. SonarQube open issues and security hotspots on the target project (REST API).
 2. GitHub issues labelled `night-shift`.
-3. Files with low test coverage, from `coverage/lcov.info`.
-4. `TODO` and `FIXME` comments.
-5. Outdated dependencies (`npm outdated --json`), patch and minor only.
+3. GitHub Actions workflows whose latest run on the default branch failed, with the failing jobs. The id is the workflow and the head commit.
+4. Files with low test coverage, from `coverage/lcov.info`.
+5. `TODO` and `FIXME` comments.
+6. Outdated dependencies (`npm outdated --json`), patch and minor only.
 
 Sources are pluggable: one file per source under `src/scout/`, a common interface, each unit-tested with a fake.
 

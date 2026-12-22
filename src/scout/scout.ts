@@ -17,6 +17,7 @@ import { SonarClient } from "../sonar.ts";
 import type { RunCommand } from "../worktree.ts";
 import { coverageSource } from "./coverage.ts";
 import { dependenciesSource } from "./dependencies.ts";
+import { githubCiSource } from "./github-ci.ts";
 import { githubIssuesSource } from "./github-issues.ts";
 import { sonarSource } from "./sonar.ts";
 import type { WorkSource } from "./source.ts";
@@ -198,6 +199,14 @@ function httpOptions(setup: ScoutSetup) {
   };
 }
 
+function githubClient(setup: ScoutSetup): GitHubClient {
+  return new GitHubClient({
+    repo: setup.config.target.repo,
+    token: setup.secrets.githubToken,
+    ...httpOptions(setup),
+  });
+}
+
 /** How each source of the configuration is made. */
 const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
   sonar: (setup) =>
@@ -208,14 +217,8 @@ const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
         ...httpOptions(setup),
       }),
     }),
-  "github-issues": (setup) =>
-    githubIssuesSource({
-      github: new GitHubClient({
-        repo: setup.config.target.repo,
-        token: setup.secrets.githubToken,
-        ...httpOptions(setup),
-      }),
-    }),
+  "github-issues": (setup) => githubIssuesSource({ github: githubClient(setup) }),
+  "github-ci": (setup) => githubCiSource({ github: githubClient(setup) }),
   coverage: (setup) =>
     coverageSource({
       repoPath: setup.config.target.path,

@@ -286,13 +286,14 @@ async function report(ctx: CliContext): Promise<number> {
 const SOURCE_SECRETS: Partial<Record<SourceName, SecretName>> = {
   sonar: "sonarqubeToken",
   "github-issues": "githubToken",
+  "github-ci": "githubToken",
 };
 
 /** `scout`: prints the backlog, the most urgent item first, and says which items are done. */
 async function scout(ctx: CliContext): Promise<number> {
   const config = crewConfig(ctx);
-  const needed = config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []);
-  // Only the credentials of the enabled sources are asked for.
+  const needed = [...new Set(config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []))];
+  // Only the credentials of the enabled sources are asked for, each of them once.
   const found: Partial<Secrets> = readSecrets(ctx.env, needed);
   const secrets = {
     githubToken: found.githubToken ?? "",
