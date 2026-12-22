@@ -1,4 +1,5 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import { durationsOf, formatDuration, itemDurations, totalDuration } from "./duration.ts";
 import type { BacklogItem } from "./item.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
 import type { RunEvent, RunLogEntry } from "./runlog.ts";
@@ -46,6 +47,13 @@ export interface ReportFacts {
   readonly reportedAt: string;
   /** Hours a process of the run was alive, from its log. */
   readonly hoursWorked: number;
+  /**
+   * Milliseconds each item below took, by its id: from `item.started` to `item.finished` in the
+   * log, without the time between a kill and the restart. An item the log saw no finish of has none.
+   */
+  readonly durations: ReadonlyMap<string, number>;
+  /** The sum of the durations above, in milliseconds. */
+  readonly durationTotalMs: number;
   /** `run.resumed` events: the restarts the run survived. */
   readonly restarts: number;
   /** `human.input.requested` events; an unattended run has none. */
@@ -138,12 +146,18 @@ export function collectFacts(input: ReportInput): ReportFacts {
   const finished = input.ledger.filter((entry) => entry.ts >= run.startedAt);
   const ended = (outcome: LedgerOutcome) => finished.filter((entry) => entry.outcome === outcome);
   const count = (event: RunEvent) => entries.filter((entry) => entry.event === event).length;
+  const durations = durationsOf(
+    itemDurations(entries),
+    finished.map((entry) => entry.item),
+  );
   return {
     date: reportDate(run),
     runId: run.runId,
     startedAt: run.startedAt,
     reportedAt: input.now.toISOString(),
     hoursWorked: Math.round((workedMs(entries) / HOUR_MS) * 10) / 10,
+    durations,
+    durationTotalMs: totalDuration(durations),
     restarts: count("run.resumed"),
     humanInputs: count("human.input.requested"),
     merged: ended("merged"),
@@ -184,6 +198,12 @@ function itemLine(entry: LedgerEntry): string {
   return `- Item: \`${entry.item}\`${source}${revised}`;
 }
 
+/** How long the item took; nothing for an item without a duration. */
+function tookLine(entry: LedgerEntry, durations: ReportFacts["durations"]): string[] {
+  const ms = durations.get(entry.item);
+  return ms === undefined ? [] : [`- Time taken: ${formatDuration(ms)}`];
+}
+
 function heading(entry: LedgerEntry): string {
   return `### ${oneLine(entry.title ?? "") || entry.item}`;
 }
@@ -193,22 +213,24 @@ function gateOf(entry: LedgerEntry): string | undefined {
   return typeof gate === "string" ? gate : undefined;
 }
 
-function mergedItem(entry: LedgerEntry): string {
+function mergedItem(entry: LedgerEntry, durations: ReportFacts["durations"]): string {
   return [
     heading(entry),
     "",
     ...line("Pull request", entry.pr),
     itemLine(entry),
+    ...tookLine(entry, durations),
     ...line("SonarQube gate", gateOf(entry)),
     ...quoted("What changed", entry.summary),
   ].join("\n");
 }
 
-function unfinishedItem(entry: LedgerEntry): string {
+function unfinishedItem(entry: LedgerEntry, durations: ReportFacts["durations"]): string {
   return [
     heading(entry),
     "",
     itemLine(entry),
+    ...tookLine(entry, durations),
     ...line("Pull request", entry.pr),
     ...line("Reason", entry.reason),
     ...quoted("Last error", entry.lastError),
@@ -227,6 +249,7 @@ function headline(facts: ReportFacts): string {
     `- Failed: ${facts.failed.length}`,
     `- Left for a human: ${facts.needsHuman.length}`,
     `- Hours worked: ${facts.hoursWorked.toFixed(1)}`,
+    `- Time on items: ${formatDuration(facts.durationTotalMs)}`,
     `- Restarts survived: ${facts.restarts}`,
     `- Human input requested: ${facts.humanInputs}`,
   ].join("\n");
@@ -250,11 +273,14 @@ function qualityTable(quality: ReportFacts["quality"]): string {
 
 /** The sections of a report that are facts alone: what the Reporter agent is given to read. */
 export function renderFacts(facts: ReportFacts): string {
+  const merged = facts.merged.map((entry) => mergedItem(entry, facts.durations));
+  const unfinished = (entries: readonly LedgerEntry[]) =>
+    entries.map((entry) => unfinishedItem(entry, facts.durations));
   return [
     headline(facts),
-    section("Merged", facts.merged.map(mergedItem), "Nothing was merged."),
-    section("Needs a human", facts.needsHuman.map(unfinishedItem), "Nothing was left for a human."),
-    section("Failed", facts.failed.map(unfinishedItem), "Nothing failed."),
+    section("Merged", merged, "Nothing was merged."),
+    section("Needs a human", unfinished(facts.needsHuman), "Nothing was left for a human."),
+    section("Failed", unfinished(facts.failed), "Nothing failed."),
     qualityTable(facts.quality),
   ].join("\n\n");
 }

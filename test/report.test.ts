@@ -38,6 +38,10 @@ function logged(minutes: number, event: RunEvent, detail?: RunLogEntry["detail"]
   return { ts, run: RUN.runId, event, ...(detail ? { detail } : {}) };
 }
 
+function itemEvent(minutes: number, event: RunEvent, item: string): RunLogEntry {
+  return { ...logged(minutes, event), item };
+}
+
 function entry(minutes: number, fields: Omit<LedgerEntry, "ts">): LedgerEntry {
   return { ts: new Date(T0 + minutes * MINUTE).toISOString(), ...fields };
 }
@@ -77,9 +81,16 @@ const CRASHED = entry(100, { item: "dep-1", outcome: "failed", reason: "The gate
 const ENTRIES: RunLogEntry[] = [
   logged(0, "run.started"),
   logged(1, QUALITY_EVENT, qualityDetail({ issues: 12, coverage: 81.44 }, "start")),
+  itemEvent(2, "item.started", "sonar-1"),
+  itemEvent(30, "item.finished", "sonar-1"),
+  itemEvent(40, "item.started", "todo-9"),
   logged(60, "heartbeat"),
-  // Killed after an hour, started again twenty minutes later.
+  // Killed after an hour, in the middle of an item, and started again twenty minutes later.
   logged(80, "run.resumed"),
+  itemEvent(81, "item.started", "todo-9"),
+  itemEvent(90, "item.finished", "todo-9"),
+  itemEvent(91, "item.started", "dep-1"),
+  itemEvent(100.125, "item.finished", "dep-1"),
   logged(200, "heartbeat"),
 ];
 
@@ -121,6 +132,12 @@ test("the facts are the items of this run, its restarts and the quality at both 
     startedAt: "2026-12-22T20:00:00.000Z",
     reportedAt: "2026-12-22T23:20:00.000Z",
     hoursWorked: 3,
+    durations: new Map([
+      ["sonar-1", 28 * MINUTE],
+      ["todo-9", 30 * MINUTE],
+      ["dep-1", 9.125 * MINUTE],
+    ]),
+    durationTotalMs: 67.125 * MINUTE,
     restarts: 1,
     humanInputs: 0,
     merged: [MERGED],
@@ -181,6 +198,7 @@ A quiet night.
 - Failed: 1
 - Left for a human: 1
 - Hours worked: 3.0
+- Time on items: 1h 07m 07s
 - Restarts survived: 1
 - Human input requested: 0
 
@@ -190,6 +208,7 @@ A quiet night.
 
 - Pull request: https://github.com/acme/app/pull/7
 - Item: \`sonar-1\` (sonar), 1 revise round
+- Time taken: 28m 00s
 - SonarQube gate: SonarQube quality gate passed, 2 GitHub checks passed
 - What changed:
 
@@ -202,6 +221,7 @@ A quiet night.
 ### Handle the empty list
 
 - Item: \`todo-9\` (todo), 3 revise rounds
+- Time taken: 30m 00s
 - Pull request: https://github.com/acme/app/pull/8
 - Reason: Not green after 3 revise rounds: npm run check failed
 - Last error:
@@ -213,6 +233,7 @@ A quiet night.
 ### dep-1
 
 - Item: \`dep-1\`
+- Time taken: 9m 07s
 - Reason: The gate step failed
 
 ## Quality trend
@@ -229,10 +250,45 @@ Start with \`todo-1\`.
   );
 });
 
+test("each item states how long it took without the downtime, and the headline their sum", () => {
+  const input: ReportInput = {
+    ...INPUT,
+    entries: [
+      logged(0, "run.started"),
+      itemEvent(5, "item.started", "sonar-1"),
+      itemEvent(8.75, "item.finished", "sonar-1"),
+      itemEvent(10, "item.started", "dep-1"),
+      logged(30, "heartbeat"),
+      // Killed in the middle of the item, started again an hour and a half later.
+      logged(120, "run.resumed"),
+      itemEvent(121, "item.started", "dep-1"),
+      itemEvent(165.1, "item.finished", "dep-1"),
+      // In the ledger, but the process died before the log saw it finish.
+      itemEvent(166, "item.started", "todo-9"),
+    ],
+  };
+  const facts = collectFacts(input);
+  const report = renderReport(facts);
+
+  assert.match(report, /\n- Hours worked: [^\n]+\n- Time on items: 1h 08m 51s\n/);
+  assert.match(report, /\n- Item: `sonar-1` \(sonar\), 1 revise round\n- Time taken: 3m 45s\n/);
+  assert.match(report, /\n- Item: `dep-1`\n- Time taken: 1h 05m 06s\n/);
+  assert.match(report, /\n- Item: `todo-9` \(todo\), 3 revise rounds\n- Pull request: /);
+  assert.equal(report.match(/- Time taken: /g)?.length, 2);
+  assert.equal(facts.durationTotalMs, 68 * MINUTE + 51_000);
+  // Nothing but the log decides the times: the same log gives the same report at any hour.
+  assert.equal(renderReport(collectFacts(input)), report);
+  assert.equal(
+    renderFacts(collectFacts({ ...input, now: new Date(T0 + 900 * MINUTE) })),
+    renderFacts(facts),
+  );
+});
+
 test("a night with nothing to show says so, from the backlog alone", () => {
   const facts = collectFacts({ run: RUN, entries: [], ledger: [], pending: [], now: END });
   const report = renderReport(facts);
 
+  assert.match(report, /\n- Time on items: 0s\n/);
   assert.match(report, /## Merged\n\nNothing was merged\.\n/);
   assert.match(report, /## Needs a human\n\nNothing was left for a human\.\n/);
   assert.match(report, /## Failed\n\nNothing failed\.\n/);

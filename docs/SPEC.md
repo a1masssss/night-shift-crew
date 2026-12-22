@@ -88,9 +88,10 @@ The log is the proof of an unattended run: heartbeats show the process was alive
 
 `reports/<date>.md`, written by the Reporter from the ledger and the run log:
 
-- Headline: items merged, failed, left for a human; hours worked; restarts survived.
-- Per merged item: title, PR link, what changed, Sonar gate result.
-- Needs a human: each item with the reason and the last error.
+- Headline: items merged, failed, left for a human; hours worked; time on items; restarts survived.
+- Per merged item: title, PR link, time taken, what changed, Sonar gate result.
+- Needs a human: each item with the time taken, the reason and the last error.
+- Time taken is the wall time from `item.started` to `item.finished` in the run log, without the time the process was down between a kill and its `run.resumed`.
 - Quality trend: Sonar issue count and coverage at start and end of the shift.
 - What the crew would do next.
 
