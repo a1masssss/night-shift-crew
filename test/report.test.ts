@@ -155,6 +155,15 @@ test("the facts are the items of this run, its restarts and the quality at both 
     ]),
     usageTotal: { runs: 3, inputTokens: 2050, outputTokens: 405, skipped: 1 },
     restarts: 1,
+    restartTimeline: [
+      {
+        lastSeen: "2026-12-22T21:00:00.000Z",
+        resumed: "2026-12-22T21:20:00.000Z",
+        gapMs: 20 * MINUTE,
+        item: "todo-9",
+        step: "unknown",
+      },
+    ],
     humanInputs: 0,
     merged: [MERGED],
     failed: [CRASHED],
@@ -218,6 +227,10 @@ A quiet night.
 - Tirion usage: 3 runs, 2050 input tokens, 405 output tokens (1 result file unreadable)
 - Restarts survived: 1
 - Human input requested: 0
+
+## Restarts
+
+- Last seen 2026-12-22T21:00:00.000Z, resumed 2026-12-22T21:20:00.000Z, gap 20m 00s, item \`todo-9\`, step \`unknown\`
 
 ## Merged
 
@@ -302,6 +315,54 @@ test("each item states how long it took without the downtime, and the headline t
     renderFacts(collectFacts({ ...input, now: new Date(T0 + 900 * MINUTE) })),
     renderFacts(facts),
   );
+});
+
+test("the restarts the headline counts are listed below it, oldest first", () => {
+  const step = (minutes: number, item: string, name: string): RunLogEntry => ({
+    ...itemEvent(minutes, "step.started", item),
+    detail: { step: name },
+  });
+  const facts = collectFacts({
+    ...INPUT,
+    entries: [
+      logged(0, "run.started"),
+      itemEvent(2, "item.started", "sonar-1"),
+      step(3, "sonar-1", "code"),
+      logged(10, "heartbeat"),
+      logged(12.5, "run.resumed"),
+      itemEvent(13, "item.started", "sonar-1"),
+      itemEvent(30, "item.finished", "sonar-1"),
+      logged(31, "run.resumed"),
+      itemEvent(32, "item.started", "todo-9"),
+    ],
+  });
+  const report = renderReport(facts);
+
+  assert.equal(facts.restarts, 2);
+  assert.equal(facts.restartTimeline.length, 2);
+  assert.ok(
+    report.includes(`- Restarts survived: 2
+- Human input requested: 0
+
+## Restarts
+
+- Last seen 2026-12-22T20:10:00.000Z, resumed 2026-12-22T20:12:30.000Z, gap 2m 30s, item \`sonar-1\`, step \`code\`
+- Last seen 2026-12-22T20:30:00.000Z, resumed 2026-12-22T20:31:00.000Z, gap 1m 00s, item \`none\`, step \`none\`
+
+## Merged
+`),
+    report,
+  );
+});
+
+test("a run that was never restarted has no restarts section", () => {
+  const entries = ENTRIES.filter((entry) => entry.event !== "run.resumed");
+  const facts = collectFacts({ ...INPUT, entries });
+  const report = renderReport(facts);
+
+  assert.deepEqual(facts.restartTimeline, []);
+  assert.match(report, /\n- Restarts survived: 0\n- Human input requested: 0\n\n## Merged\n/);
+  assert.doesNotMatch(report, /## Restarts/);
 });
 
 test("each item states what Tirion used for it, and the headline their sum", () => {

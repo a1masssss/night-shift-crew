@@ -2,6 +2,7 @@ import type { JsonObject } from "@future-agi/omega-core";
 import { durationsOf, formatDuration, itemDurations, totalDuration } from "./duration.ts";
 import type { BacklogItem } from "./item.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
+import { isRestart, type Restart, restartLine, restartTimeline } from "./restarts.ts";
 import type { RunEvent, RunLogEntry } from "./runlog.ts";
 import type { RunState } from "./runstate.ts";
 import {
@@ -70,6 +71,8 @@ export interface ReportFacts {
   readonly usageTotal: TirionUsage;
   /** `run.resumed` events: the restarts the run survived. */
   readonly restarts: number;
+  /** Each of those restarts, oldest first: when, for how long and in the middle of what. */
+  readonly restartTimeline: readonly Restart[];
   /** `human.input.requested` events; an unattended run has none. */
   readonly humanInputs: number;
   readonly merged: readonly LedgerEntry[];
@@ -107,7 +110,7 @@ export function workedMs(entries: readonly RunLogEntry[]): number {
   let last = 0;
   for (const entry of entries) {
     const at = Date.parse(entry.ts);
-    if (entry.event === "run.started" || entry.event === "run.resumed") {
+    if (entry.event === "run.started" || isRestart(entry)) {
       if (start !== undefined) total += last - start;
       start = at;
     }
@@ -168,6 +171,7 @@ export function collectFacts(input: ReportInput): ReportFacts {
     finished.map((entry) => entry.item),
     input.usageOf ?? (() => NO_USAGE),
   );
+  const timeline = restartTimeline(entries);
   return {
     date: reportDate(run),
     runId: run.runId,
@@ -178,7 +182,8 @@ export function collectFacts(input: ReportInput): ReportFacts {
     durationTotalMs: totalDuration(durations),
     usage,
     usageTotal: sumUsage(usage.values()),
-    restarts: count("run.resumed"),
+    restarts: timeline.length,
+    restartTimeline: timeline,
     humanInputs: count("human.input.requested"),
     merged: ended("merged"),
     failed: ended("failed"),
@@ -283,6 +288,12 @@ function headline(facts: ReportFacts): string {
   ].join("\n");
 }
 
+/** The restarts the headline counts, one line each; no section for a run that had none. */
+function restartsSection(restarts: readonly Restart[]): string[] {
+  if (restarts.length === 0) return [];
+  return [["## Restarts", "", ...restarts.map(restartLine)].join("\n")];
+}
+
 function shown(value: number | undefined, unit = ""): string {
   return value === undefined ? "n/a" : `${Math.round(value * 10) / 10}${unit}`;
 }
@@ -306,6 +317,7 @@ export function renderFacts(facts: ReportFacts): string {
     entries.map((entry) => unfinishedItem(entry, facts));
   return [
     headline(facts),
+    ...restartsSection(facts.restartTimeline),
     section("Merged", merged, "Nothing was merged."),
     section("Needs a human", unfinished(facts.needsHuman), "Nothing was left for a human."),
     section("Failed", unfinished(facts.failed), "Nothing failed."),
