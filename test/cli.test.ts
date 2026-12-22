@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CheckpointStore } from "../src/checkpoint.ts";
 import {
   type CliContext,
+  DRY_RUN_FLAG,
   EXIT_CONFIG,
   EXIT_FAILED,
   EXIT_OK,
@@ -17,11 +18,12 @@ import {
   USAGE,
 } from "../src/cli.ts";
 import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
+import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
 import { readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
-import type { CommandResult } from "../src/worktree.ts";
+import type { CommandResult, RunCommand } from "../src/worktree.ts";
 import { fakeFetch, manualTimers, tempDir } from "./helpers.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -311,6 +313,143 @@ test("a command that throws is a failure with its message", async (t) => {
   assert.equal(await main(["start"], context), EXIT_FAILED);
   assert.deepEqual(err, ["nightshift start failed: no model provider"]);
   assert.equal(signals.listenerCount("SIGTERM"), 0);
+});
+
+/** A git that finds two marker comments and an npm that reports one patch update. */
+function backlogCommands() {
+  const grep = [
+    ["src/b.ts", "9", "// TODO: later"],
+    ["src/list.ts", "3", "// FIXME: off by one"],
+  ];
+  const outdated = { left: { current: "1.2.0", wanted: "1.2.3", latest: "1.2.3" } };
+  const ran: string[] = [];
+  const commandRunner =
+    (root: string): RunCommand =>
+    async (command, args) => {
+      ran.push([root, command, args[0]].join(" "));
+      const rows = grep.map((row) => row.join("\0")).join("\n");
+      return {
+        exitCode: 0,
+        stdout: command === "npm" ? JSON.stringify(outdated) : rows,
+        stderr: "",
+      };
+    };
+  return { commandRunner, ran };
+}
+
+test("start --dry-run prints the items start would take, in its order, and changes nothing", async (t) => {
+  const { commandRunner, ran } = backlogCommands();
+  const fixture = setup(t, { sources: ["dependencies", "todo"], context: { commandRunner } });
+  const { context, out, err, dir } = fixture;
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_OK);
+
+  // The most urgent first, and the items of one priority in the order of their sources: the
+  // configuration lists the sources in its own order, whatever the file says.
+  assert.equal(out.length, 3);
+  assert.match(
+    String(out[0]),
+    /^1\. todo-[0-9a-f]{12} {2}\[todo, priority 3\] {2}FIXME in src\/list\.ts: off by one$/,
+  );
+  assert.match(
+    String(out[1]),
+    /^2\. todo-[0-9a-f]{12} {2}\[todo, priority 4\] {2}TODO in src\/b\.ts: later$/,
+  );
+  assert.equal(
+    out[2],
+    "3. dependency-left-1.2.3  [dependencies, priority 4]  Update left from 1.2.0 to 1.2.3",
+  );
+  assert.deepEqual(err, []);
+  // Only the two reads of the scan ran. No crew was hired: no model, no Tirion, no Gatekeeper.
+  assert.deepEqual(ran, [`${dir} git grep`, `${dir} npm outdated`]);
+  assert.deepEqual(fixture.setups, []);
+  assert.deepEqual(fixture.baselines, []);
+  assert.deepEqual(fixture.reported, []);
+  // No run was opened, and neither a ledger nor a run log was written.
+  assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
+  assert.equal(fixture.store.load(), undefined);
+  assert.equal(fixture.signals.listenerCount("SIGTERM"), 0);
+  assert.deepEqual(fixture.exits, []);
+
+  // An item in the ledger is finished: start would not take it again.
+  new Ledger({ path: join(dir, ".nightshift", "ledger.jsonl") }).record({
+    item: "dependency-left-1.2.3",
+    outcome: "merged",
+  });
+  out.length = 0;
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_OK);
+
+  assert.equal(out.length, 2);
+  assert.match(String(out[0]), /^1\. todo-\S+ {2}\[todo, priority 3\] /);
+  assert.match(String(out[1]), /^2\. todo-\S+ {2}\[todo, priority 4\] /);
+  assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["ledger.jsonl"]);
+  assert.deepEqual(readdirSync(dir).sort(), [".nightshift", "nightshift.config.json"]);
+});
+
+test("start --dry-run on an empty backlog says so, and start alone runs the shift", async (t) => {
+  const { context, out, err, setups, store, dir } = setup(t);
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_OK);
+
+  assert.deepEqual(out, [NOTHING_TO_TAKE]);
+  assert.deepEqual(err, []);
+  assert.deepEqual(setups, []);
+  assert.equal(store.load(), undefined);
+  assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
+
+  // Without the flag the crew is hired and the run is opened: the dry run is not taken.
+  out.length = 0;
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  assert.equal(setups.length, 1);
+  const run = store.load();
+  assert.ok(run);
+  assert.deepEqual(out, [
+    `Run ${run.runId} started; it ends at ${run.endAt}.`,
+    `Run ${run.runId} finished; items done in this process: 1.`,
+  ]);
+});
+
+test("start --dry-run needs what start needs, and fails with a source that failed", async (t) => {
+  const missing = setup(t, { noConfig: true });
+  assert.equal(await main(["start", DRY_RUN_FLAG], missing.context), EXIT_CONFIG);
+  assert.match(String(missing.err[0]), /nightshift\.config\.json does not exist/);
+
+  const bare = setup(t, { env: { GITHUB_TOKEN: "github-credential" } });
+  assert.equal(await main(["start", DRY_RUN_FLAG], bare.context), EXIT_CONFIG);
+  assert.match(String(bare.err[0]), /ANTHROPIC_API_KEY is not set/);
+  assert.match(String(bare.err[0]), /SONARQUBE_TOKEN is not set/);
+  assert.deepEqual(bare.out, []);
+
+  const failing = setup(t, { command: { exitCode: 2, stdout: "", stderr: "fatal: no" } });
+  assert.equal(await main(["start", DRY_RUN_FLAG], failing.context), EXIT_FAILED);
+  assert.deepEqual(failing.out, [NOTHING_TO_TAKE]);
+  assert.equal(failing.err.length, 1);
+  assert.match(String(failing.err[0]), /^The todo source failed: /);
+  assert.deepEqual(failing.setups, []);
+  assert.deepEqual(readdirSync(failing.dir), ["nightshift.config.json"]);
+});
+
+test("--dry-run belongs to start alone", async (t) => {
+  const { context, out, err, setups } = setup(t);
+
+  for (const argv of [
+    ["status", DRY_RUN_FLAG],
+    ["report", DRY_RUN_FLAG],
+    ["scout", DRY_RUN_FLAG],
+    ["doctor", DRY_RUN_FLAG],
+    ["help", DRY_RUN_FLAG],
+    ["start", DRY_RUN_FLAG, "extra"],
+    ["start", "--dryrun"],
+  ]) {
+    assert.equal(await main(argv, context), EXIT_USAGE);
+  }
+  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.match(USAGE, /^ {2}start .*--dry-run/m);
 });
 
 test("status before the first run says how to start one", async (t) => {

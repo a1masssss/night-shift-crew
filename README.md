@@ -66,11 +66,14 @@ set -a; . ./.env; set +a
 npm run nightshift -- doctor    # check the machine before a shift
 npm run nightshift -- scout     # print the backlog and exit
 npm run nightshift -- start     # run the supervisor until the end time
+npm run nightshift -- start --dry-run   # print the items start would take, in order, and exit
 npm run nightshift -- status    # current item, step, counts, last heartbeat
 npm run nightshift -- report    # write the morning report now
 ```
 
 `status` reads only what is on disk and needs no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+
+`start --dry-run` scans the backlog once and prints one numbered line for each item `start` would take, in the order it would take them, with the item's source and priority. It needs the same credentials as `start`, but it only reads: no model, no Tirion, no pull request, and nothing written to the ledger or a run log.
 
 `doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.
 
@@ -197,6 +200,7 @@ Tests use no network, no wall clock and no real model: git, GitHub, SonarQube, T
 ```
 src/
   supervisor.ts        loop, signals, end time
+  dryrun.ts            what `start --dry-run` lists
   workflow.ts          the task workflow
   steps.ts             what each step of the workflow does
   checkpoint.ts        atomic checkpoint saver and loader

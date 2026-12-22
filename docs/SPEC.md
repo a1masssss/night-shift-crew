@@ -116,7 +116,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 
 `npm run nightshift -- <command>`:
 
-- `start`: run the supervisor until the end time.
+- `start`: run the supervisor until the end time. With `--dry-run`: scan the backlog, print the items it would take in order, each with its source and priority, and exit 0 without calling the model or Tirion and without writing the ledger or a run log.
 - `status`: current item, step, counts, last heartbeat. With `--json`: one JSON object with the run id, end time, current item and step, counts by outcome and last heartbeat time.
 - `report`: write the morning report now.
 - `scout`: print the backlog and exit.

@@ -150,6 +150,17 @@ function errorText(error: unknown): string {
 }
 
 /**
+ * The items of a scan the crew takes, in the order it takes them: the order of the backlog, the
+ * most urgent first, without the items in the ledger.
+ */
+export function pendingItems(
+  backlog: Pick<Backlog, "items">,
+  ledger: Pick<Ledger, "has">,
+): BacklogItem[] {
+  return backlog.items.filter((item) => !ledger.has(item.id));
+}
+
+/**
  * The long-running process of a night: resumes what an earlier process left in flight, then
  * takes the next backlog item that is not in the ledger and runs its workflow, until the end
  * time. It keeps no state of its own. The run log, the ledger and the checkpoints are on disk, so
@@ -290,7 +301,7 @@ export class Supervisor {
   async #next(): Promise<BacklogItem | undefined> {
     const { ledger, log } = this.#options;
     const backlog = await this.#scan();
-    const pending = backlog.items.filter((item) => !ledger.has(item.id));
+    const pending = pendingItems(backlog, ledger);
     const failures = backlog.failures.map(({ source, error }) => ({ source, error }));
     log.append("backlog.scanned", {
       role: "scout",

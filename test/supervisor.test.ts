@@ -14,6 +14,7 @@ import {
   FAILURE_STREAK,
   HOUSEKEEPING_INTERVAL_MS,
   PUBLISH_INTERVAL_MS,
+  pendingItems,
   type RunItem,
   STOP_SIGNALS,
   Supervisor,
@@ -122,6 +123,18 @@ function setup(t: TestContext, scenario: Scenario = {}) {
     dir,
   };
 }
+
+test("pendingItems keeps the order of the backlog and leaves out what the ledger holds", () => {
+  const urgent = item("c", 1);
+  const late = item("d", 5);
+  const ledger = { has: (id: string) => id === A.id };
+
+  assert.deepEqual(pendingItems({ items: [urgent, A, B, late] }, ledger), [urgent, B, late]);
+  // The order is the scan's: the items are not sorted again.
+  assert.deepEqual(pendingItems({ items: [late, B, urgent] }, ledger), [late, B, urgent]);
+  assert.deepEqual(pendingItems({ items: [A] }, ledger), []);
+  assert.deepEqual(pendingItems({ items: [] }, ledger), []);
+});
 
 test("works through the backlog, the most urgent first, until the end time", async (t) => {
   const { supervisor, log, ledger, ran, sleeps, calls, events, intervals } = setup(t, {
