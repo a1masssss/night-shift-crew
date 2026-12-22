@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isMissingFile, isRecord } from "./jsonl.ts";
+import { closestKey } from "./suggest.ts";
 
 export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
 
@@ -84,6 +85,14 @@ const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 
 type Problems = string[];
 
+/** The problem for a key the section does not have, with the known key it is closest to, if any. */
+function unknownKeyProblem(name: string, key: string, keys: readonly string[]): string {
+  const problem = `${name}.${key} is not a known setting`;
+  const suggestion = closestKey(key, keys);
+  if (suggestion === undefined) return problem;
+  return `${problem}. Did you mean ${JSON.stringify(suggestion)}?`;
+}
+
 /** The section as an object ({} when absent), with a problem for a wrong type or an unknown key. */
 function section(
   value: unknown,
@@ -97,7 +106,7 @@ function section(
     return {};
   }
   for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) problems.push(`${name}.${key} is not a known setting`);
+    if (!keys.includes(key)) problems.push(unknownKeyProblem(name, key, keys));
   }
   return value;
 }

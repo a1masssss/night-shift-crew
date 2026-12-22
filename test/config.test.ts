@@ -105,9 +105,37 @@ test("rejects settings it does not know, so a typo is not silently ignored", () 
   });
 
   assert.deepEqual(problems, [
-    "config.endtime is not a known setting",
+    'config.endtime is not a known setting. Did you mean "endTime"?',
     "target.branch is not a known setting",
-    "limits.reviseRound is not a known setting",
+    'limits.reviseRound is not a known setting. Did you mean "reviseRounds"?',
+  ]);
+});
+
+test("names the known setting an unknown one is close to", () => {
+  assert.deepEqual(problemsOf({ ...minimal, endtime: "07:00" }), [
+    'config.endtime is not a known setting. Did you mean "endTime"?',
+  ]);
+});
+
+test("gives no hint for an unknown setting that is far from every known one", () => {
+  assert.deepEqual(problemsOf({ ...minimal, zzzzqqqq: 1 }), [
+    "config.zzzzqqqq is not a known setting",
+  ]);
+});
+
+test("hints each unknown setting on its own, against the settings of its section", () => {
+  const problems = problemsOf({
+    ...minimal,
+    zzzzqqqq: 1,
+    sorces: ["todo"],
+    sonar: { projectKey: "octo_widgets", endtime: "07:00", regoin: "us" },
+  });
+
+  assert.deepEqual(problems, [
+    "config.zzzzqqqq is not a known setting",
+    'config.sorces is not a known setting. Did you mean "sources"?',
+    "sonar.endtime is not a known setting",
+    'sonar.regoin is not a known setting. Did you mean "region"?',
   ]);
 });
 
