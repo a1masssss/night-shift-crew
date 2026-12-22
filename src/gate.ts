@@ -1,0 +1,159 @@
+import type { Check } from "./github.ts";
+import type {
+  GateCondition,
+  PullRequestAnalysis,
+  SonarHotspot,
+  SonarIssue,
+  SonarPage,
+} from "./sonar.ts";
+
+/** What GitHub and SonarQube say about a pull request at one moment. */
+export interface GateReading {
+  /** The commit at the head of the pull request. */
+  readonly headSha: string;
+  readonly checks: readonly Check[];
+  /** SonarQube's last analysis of the pull request, when it has one. */
+  readonly analysis?: PullRequestAnalysis;
+}
+
+export type GateVerdict = "green" | "red" | "pending";
+
+/**
+ * The quality gate of the head commit. An analysis of an older commit says nothing about the
+ * head, so it reads as pending until SonarQube has analysed the head itself.
+ */
+export function sonarVerdict(reading: GateReading): GateVerdict {
+  const analysis = reading.analysis;
+  if (!analysis) return "pending";
+  if (analysis.sha !== undefined && analysis.sha !== reading.headSha) return "pending";
+  if (analysis.status === "OK") return "green";
+  return analysis.status === "ERROR" ? "red" : "pending";
+}
+
+function checksIn(reading: GateReading, state: Check["state"]): Check[] {
+  return reading.checks.filter((check) => check.state === state);
+}
+
+/** Green when the quality gate passed and no check failed or is still running. */
+export function gateVerdict(reading: GateReading): GateVerdict {
+  const sonar = sonarVerdict(reading);
+  if (sonar === "red" || checksIn(reading, "failed").length > 0) return "red";
+  if (sonar === "pending" || checksIn(reading, "pending").length > 0) return "pending";
+  return "green";
+}
+
+function names(checks: readonly Check[]): string {
+  return checks.map((check) => check.name).join(", ");
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** What the gate still waits for. */
+function waitingFor(reading: GateReading): string {
+  const pending = checksIn(reading, "pending");
+  return [
+    sonarVerdict(reading) === "pending"
+      ? `the SonarQube analysis of ${reading.headSha.slice(0, 7)}`
+      : "",
+    pending.length > 0 ? `GitHub checks (${names(pending)})` : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" and ");
+}
+
+/** One line on a decided gate, for the ledger and the report. */
+export function gateSummary(reading: GateReading): string {
+  if (gateVerdict(reading) === "green") {
+    const passed = checksIn(reading, "passed").length;
+    return `SonarQube quality gate passed, ${plural(passed, "GitHub check")} passed`;
+  }
+  const failed = checksIn(reading, "failed");
+  return [
+    sonarVerdict(reading) === "red" ? "SonarQube quality gate failed" : "",
+    failed.length > 0 ? `GitHub checks failed (${names(failed)})` : "",
+  ]
+    .filter((part) => part !== "")
+    .join("; ");
+}
+
+/** One line on a gate that gave no verdict in time. */
+export function timeoutSummary(reading: GateReading, timeoutMs: number): string {
+  const minutes = Math.round(timeoutMs / 60_000);
+  return `No verdict after ${plural(minutes, "minute")}: still waiting for ${waitingFor(reading)}`;
+}
+
+/** What SonarQube holds against a pull request. */
+export interface SonarFindings {
+  readonly conditions: readonly GateCondition[];
+  readonly issues: SonarPage<SonarIssue>;
+  readonly hotspots: SonarPage<SonarHotspot>;
+}
+
+const MESSAGE_CHARS = 200;
+
+/** A metric value without the noise of sixteen decimals. */
+function rounded(value: string): string {
+  const number = Number(value);
+  return value === "" || Number.isNaN(number) ? value : String(Math.round(number * 100) / 100);
+}
+
+function place(finding: { file: string; line?: number }): string {
+  return finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
+}
+
+function section(title: string, lines: readonly string[]): string {
+  return lines.length === 0 ? "" : [title, ...lines.map((line) => `- ${line}`)].join("\n");
+}
+
+/** `(3)`, or `(showing 30 of 41)` when the list is cut. */
+function shown(page: SonarPage<unknown>): string {
+  const listed = page.items.length;
+  return listed < page.total ? `(showing ${listed} of ${page.total})` : `(${listed})`;
+}
+
+function sonarSections(sonar: SonarFindings): string[] {
+  const failed = sonar.conditions.filter((condition) => condition.status === "ERROR");
+  return [
+    section(
+      "SonarQube quality gate conditions not met:",
+      failed.map(
+        (condition) =>
+          `${condition.metric} is ${rounded(condition.actual)} (fails when ${condition.comparator} ${condition.threshold})`,
+      ),
+    ),
+    section(
+      `Open SonarQube issues on the pull request ${shown(sonar.issues)}:`,
+      sonar.issues.items.map(
+        (issue) =>
+          `${place(issue)} [${issue.severity} ${issue.rule}] ${issue.message.slice(0, MESSAGE_CHARS)}`,
+      ),
+    ),
+    section(
+      `Security hotspots to review ${shown(sonar.hotspots)}:`,
+      sonar.hotspots.items.map(
+        (hotspot) =>
+          `${place(hotspot)} [${hotspot.probability} ${hotspot.rule}] ${hotspot.message.slice(0, MESSAGE_CHARS)}`,
+      ),
+    ),
+  ];
+}
+
+/** What must be fixed on a red pull request, written for the Coder. */
+export function gateFindings(reading: GateReading, sonar?: SonarFindings): string {
+  const failed = checksIn(reading, "failed").map(
+    (check) => `${check.name}: ${check.result}${check.url ? ` (${check.url})` : ""}`,
+  );
+  return [section("Failed GitHub checks:", failed), ...(sonar ? sonarSections(sonar) : [])]
+    .filter((part) => part !== "")
+    .join("\n\n");
+}
+
+/** What a gate that timed out tells the Coder. */
+export function timeoutFindings(reading: GateReading, timeoutMs: number): string {
+  return [
+    `${timeoutSummary(reading, timeoutMs)}.`,
+    "Make sure the branch builds and that its CI workflow, the SonarQube scan included, can finish.",
+  ].join("\n");
+}
