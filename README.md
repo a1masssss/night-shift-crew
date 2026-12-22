@@ -63,6 +63,7 @@ TypeScript runs directly with Node's type stripping; there is no build step.
 
 ```sh
 set -a; . ./.env; set +a
+npm run nightshift -- doctor    # check the machine before a shift
 npm run nightshift -- scout     # print the backlog and exit
 npm run nightshift -- start     # run the supervisor until the end time
 npm run nightshift -- status    # current item, step, counts, last heartbeat
@@ -70,6 +71,8 @@ npm run nightshift -- report    # write the morning report now
 ```
 
 `status` reads only what is on disk and needs no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+
+`doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.
 
 ### Status for other tools
 

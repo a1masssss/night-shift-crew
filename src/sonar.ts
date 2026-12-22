@@ -85,6 +85,14 @@ export interface SonarClientOptions {
   readonly sleep?: Sleep;
 }
 
+/** The read of a project's quality gate. */
+export const QUALITY_GATE_PATH = "/api/qualitygates/project_status";
+
+/** The headers of every request to the SonarQube REST API, with the credential. */
+export function sonarHeaders(token: string): Record<string, string> {
+  return { Authorization: `Bearer ${token}`, Accept: "application/json" };
+}
+
 export const SONAR_PAGE_SIZE = 100;
 export const DEFAULT_SONAR_LIMIT = 100;
 
@@ -109,7 +117,7 @@ export class SonarClient {
     this.#api = new JsonApi({
       name: "SonarQube",
       baseUrl: options.baseUrl ?? SONAR_BASE_URLS[options.sonar.region],
-      headers: { Authorization: `Bearer ${options.token}`, Accept: "application/json" },
+      headers: sonarHeaders(options.token),
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.sleep ? { sleep: options.sleep } : {}),
     });
@@ -119,7 +127,7 @@ export class SonarClient {
   async qualityGate(scope: SonarScope = {}): Promise<QualityGate> {
     let body: unknown;
     try {
-      body = await this.#api.get("/api/qualitygates/project_status", {
+      body = await this.#api.get(QUALITY_GATE_PATH, {
         projectKey: this.#project,
         ...scopeQuery(scope),
       });

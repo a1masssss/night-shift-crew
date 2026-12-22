@@ -118,6 +118,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 - `status`: current item, step, counts, last heartbeat. With `--json`: one JSON object with the run id, end time, current item and step, counts by outcome and last heartbeat time.
 - `report`: write the morning report now.
 - `scout`: print the backlog and exit.
+- `doctor`: check the machine before a shift without changing anything: Node.js version, `git` and `tirion` on the `PATH`, the three credentials, read access to the GitHub repository and the SonarQube project, and a clean target checkout. One line per check, non-zero exit when one fails.
 
 ## Repository layout
 
