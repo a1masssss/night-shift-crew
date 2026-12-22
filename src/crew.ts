@@ -11,8 +11,9 @@ import {
 } from "./gatekeeper.ts";
 import type { Fetch, Sleep } from "./http.ts";
 import { Ledger } from "./ledger.ts";
+import { CrewMemory } from "./memory.ts";
 import { createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
-import { plannerAgent } from "./roles/planner.ts";
+import { PLANNER_AGENT_ID, plannerAgent } from "./roles/planner.ts";
 import { createScout } from "./scout/scout.ts";
 import type { StepLog, TaskDeps } from "./steps.ts";
 import type { BacklogSource, RunItem } from "./supervisor.ts";
@@ -40,6 +41,8 @@ export interface StatePaths {
   readonly checkpoints: string;
   /** Tirion's evidence and the subagent session store. */
   readonly tirion: string;
+  /** The lessons the crew keeps across nights. */
+  readonly memory: string;
 }
 
 export function statePaths(stateDir: string): StatePaths {
@@ -48,6 +51,7 @@ export function statePaths(stateDir: string): StatePaths {
     ledger: join(stateDir, "ledger.jsonl"),
     checkpoints: join(stateDir, "checkpoints"),
     tirion: join(stateDir, "tirion"),
+    memory: join(stateDir, "memory"),
   };
 }
 
@@ -141,8 +145,8 @@ function http(setup: CrewSetup) {
 
 /**
  * Builds the crew on the real services: the Scout, the Planner and Gatekeeper agents on the
- * configured model, Tirion as the Coder, git worktrees inside the target checkout, GitHub and
- * SonarQube. Tests replace the outside world through the optional fields of the setup.
+ * configured model, Tirion as the Coder, git worktrees inside the target checkout, GitHub,
+ * SonarQube and the memory of lessons the Planner recalls. Tests replace the outside world through the optional fields of the setup.
  */
 export function createCrew(setup: CrewSetup): Crew {
   const { config, secrets, settings } = setup;
@@ -157,6 +161,7 @@ export function createCrew(setup: CrewSetup): Crew {
     : tirionCoder(setup, repo, paths.tirion);
   const ledger = new Ledger({ path: paths.ledger, ...clock(setup) });
   const checkpoints = new CheckpointStore({ dir: paths.checkpoints, ...clock(setup) });
+  const memory = new CrewMemory({ dir: paths.memory, agentId: PLANNER_AGENT_ID });
   const reviewer = createReviewer({
     agent: gatekeeperAgent(settings.model),
     providers,
@@ -180,6 +185,7 @@ export function createCrew(setup: CrewSetup): Crew {
     }),
     ledger,
     reviseRounds: config.limits.reviseRounds,
+    remember: (learned) => memory.learn(learned),
     log: setup.log,
   };
   const planner = plannerAgent(settings.model);
@@ -196,6 +202,7 @@ export function createCrew(setup: CrewSetup): Crew {
       deps,
       planner,
       providers,
+      memory: memory.store,
       checkpoints,
       maxSupersteps: config.limits.maxSupersteps,
       drain,

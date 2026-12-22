@@ -6,6 +6,7 @@ import {
   agentStep,
   defineWorkflow,
   type JsonObject,
+  type MemoryStore,
   type ModelProvider,
   type OmegaAgent,
   OmegaRuntime,
@@ -142,6 +143,11 @@ export interface TaskRunOptions {
   readonly planner: OmegaAgent;
   /** The model providers the Planner's model is served by; tests pass a fake. */
   readonly providers?: readonly ModelProvider[];
+  /**
+   * The store the Planner recalls the lessons of earlier nights from (`CrewMemory.store`).
+   * @default the Planner recalls nothing
+   */
+  readonly memory?: MemoryStore;
   readonly checkpoints: CheckpointStore;
   /** Superstep budget of the run, across its resumes; Omega's default of 64 is not relied on. */
   readonly maxSupersteps: number;
@@ -189,7 +195,7 @@ interface Session {
 function openSession(options: TaskRunOptions, input: JsonObject): Session {
   const { item, deps } = options;
   const workflow = defineTaskWorkflow(deps, options.planner);
-  const runtime = new OmegaRuntime();
+  const runtime = new OmegaRuntime(options.memory ? { memory: options.memory } : {});
   for (const provider of options.providers ?? []) runtime.providers.register(provider);
   for (const definition of workflow.tools) runtime.tools.register(definition);
   const save = options.checkpoints.saver(item.id, input);

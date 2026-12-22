@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
+import { CrewMemory } from "../src/memory.ts";
+import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import { runTask, STEP_ROLES, TASK_STEPS } from "../src/workflow.ts";
 import { ITEM, taskFixture } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
@@ -299,6 +302,39 @@ test("a checkpoint of a different workflow graph starts the item again", async (
     "merge",
   ]);
   assert.equal(second.ledger.entries().length, 1);
+});
+
+test("what a red gate taught is recalled by the planner on a later item", async (t) => {
+  const dir = tempDir(t);
+  const memory = new CrewMemory({ dir: join(dir, "memory"), agentId: PLANNER_AGENT_ID });
+  const first = taskFixture(join(dir, "first"), { script: { gate: [false] }, memory });
+
+  await runTask(first.options);
+
+  // The first brief was written with no lesson to recall.
+  assert.doesNotMatch(String(first.world.startsOf("plan")[0]?.system), /Memory context/);
+  const kept = await memory.lessons();
+  assert.deepEqual(
+    kept.map((record) => [record.metadata?.key, record.tags]),
+    [["todo-1:fixed", ["lesson", "fixed", "gate", "todo"]]],
+  );
+  assert.match(String(kept[0]?.content), /What was reported:\nfinding 1\nHow it was fixed:\n/);
+
+  const similar = { ...ITEM, id: "todo-2", title: "Handle the empty list of users" };
+  const second = taskFixture(join(dir, "second"), { item: similar, memory });
+  await runTask(second.options);
+
+  const [plan] = second.world.startsOf("plan");
+  assert.match(String(plan?.system), /Memory context/);
+  assert.match(
+    String(plan?.system),
+    /was merged after 1 revise round: the quality gate did not pass/,
+  );
+  assert.match(String(plan?.prompt), /^Work item todo-2 /);
+  // One model call for the brief: recalling costs none.
+  assert.equal(second.world.startsOf("plan").length, 1);
+  // An item that passed at once leaves no lesson.
+  assert.equal((await memory.lessons()).length, 1);
 });
 
 test("every step has a role for the run log", () => {

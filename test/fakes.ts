@@ -5,9 +5,10 @@ import { CheckpointStore } from "../src/checkpoint.ts";
 import { type BacklogItem, itemBranch, itemSlug } from "../src/item.ts";
 import { isMissingFile, JsonlFile } from "../src/jsonl.ts";
 import { Ledger } from "../src/ledger.ts";
+import type { CrewMemory } from "../src/memory.ts";
 import { plannerAgent } from "../src/roles/planner.ts";
 import { RunLog } from "../src/runlog.ts";
-import type { Gatekeeper, TaskDeps } from "../src/steps.ts";
+import type { Gatekeeper, Learned, TaskDeps } from "../src/steps.ts";
 import type { Coder } from "../src/tirion.ts";
 import type { TaskRunOptions } from "../src/workflow.ts";
 import type { Workspace } from "../src/worktree.ts";
@@ -134,7 +135,9 @@ export class FakeWorld {
     supports: ["text"],
     generate: async (request) => {
       const prompt = request.messages.at(-1)?.content;
-      return this.call("plan", { prompt: typeof prompt === "string" ? prompt : "" }, () => ({
+      const system = request.messages.find((message) => message.role === "system")?.content;
+      const said = { prompt: String(prompt ?? ""), system: String(system ?? "") };
+      return this.call("plan", said, () => ({
         content: "Goal: handle the empty list.\nAcceptance criteria:\n- no crash",
       }));
     },
@@ -242,11 +245,14 @@ export interface TaskFixtureOptions {
   readonly hook?: WorldHook;
   readonly ledger?: Ledger;
   readonly item?: BacklogItem;
+  /** The crew's memory: the record step keeps lessons in it and the Planner recalls them. */
+  readonly memory?: CrewMemory;
 }
 
 /** Everything `runTask` needs, on fakes, with its state under `dir`. */
 export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): TaskFixture {
   const world = new FakeWorld(dir, fixture.script, fixture.hook);
+  const { memory } = fixture;
   const ledger =
     fixture.ledger ?? new Ledger({ path: join(dir, "ledger.jsonl"), now: fakeClock() });
   const checkpoints = new CheckpointStore({ dir: join(dir, "checkpoints"), now: fakeClock() });
@@ -257,6 +263,7 @@ export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): Task
     gatekeeper: world.gatekeeper,
     ledger,
     reviseRounds: 3,
+    ...(memory ? { remember: (learned: Learned) => memory.learn(learned) } : {}),
     log: (event, fields) => void runLog.append(event, fields),
   };
   const options: TaskRunOptions = {
@@ -264,6 +271,7 @@ export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): Task
     deps,
     planner: plannerAgent("fake"),
     providers: [world.model],
+    ...(memory ? { memory: memory.store } : {}),
     checkpoints,
     maxSupersteps: 64,
   };

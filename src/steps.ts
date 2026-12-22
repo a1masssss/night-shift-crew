@@ -63,6 +63,8 @@ export interface TaskDeps {
   readonly ledger: Ledger;
   /** Revise rounds before an item is left for a human. */
   readonly reviseRounds: number;
+  /** Keeps what an item taught the crew, for the briefs of later nights (`CrewMemory.learn`). */
+  readonly remember?: (learned: Learned) => Promise<void>;
   readonly log?: StepLog;
 }
 
@@ -292,12 +294,34 @@ function outcomeOf(input: JsonObject): Outcome {
   return { outcome: "failed", reason: text(merge?.reason) || "The pull request was not merged" };
 }
 
-/** `record`: append the outcome to the ledger. The ledger keeps one entry per item. */
+/**
+ * Keeps the lesson of an item that went through `revise`. The memory is a help for later nights:
+ * an item ends the same way whether its lesson could be kept or not.
+ */
+async function keepLesson(
+  deps: TaskDeps,
+  revise: Record<string, unknown> | undefined,
+  learned: Omit<Learned, "cause" | "feedback">,
+): Promise<void> {
+  const cause = revise?.cause as ReviseCause | undefined;
+  if (!deps.remember || !cause || !(cause in CAUSE_TEXT)) return;
+  try {
+    await deps.remember({ ...learned, cause, feedback: text(revise?.feedback) });
+  } catch {
+    // Not kept: the ledger entry below is what the item must leave.
+  }
+}
+
+/**
+ * `record`: append the outcome to the ledger. The ledger keeps one entry per item. The lesson
+ * goes to the memory first, by the item's id, so a kill between the two loses neither.
+ */
 export async function recordStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
   const result = outcomeOf(input);
   const pr = pullRequest(input.pr);
-  const rounds = count(record(input.revise)?.round);
+  const revise = record(input.revise);
+  const rounds = Math.min(count(revise?.round), deps.reviseRounds);
   const summary = text(record(input.code)?.summary);
   const gate = text(record(input.gate)?.summary);
   const entry: LedgerRecord = {
@@ -309,9 +333,10 @@ export async function recordStep(deps: TaskDeps, input: JsonObject): Promise<Jso
     ...(summary === "" ? {} : { summary }),
     ...(result.reason ? { reason: result.reason } : {}),
     ...(result.lastError ? { lastError: result.lastError } : {}),
-    reviseRounds: Math.min(rounds, deps.reviseRounds),
+    reviseRounds: rounds,
     ...(gate === "" ? {} : { detail: { gate } }),
   };
+  await keepLesson(deps, revise, { item, outcome: result.outcome, rounds, summary });
   const written = deps.ledger.record(entry);
   return { item: written.item, outcome: written.outcome, ts: written.ts };
 }

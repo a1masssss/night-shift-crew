@@ -4,6 +4,7 @@ import { itemToJson } from "../src/item.ts";
 import {
   coderPrompt,
   gateStep,
+  type Learned,
   mergeStep,
   recordStep,
   reviseStep,
@@ -127,6 +128,65 @@ test("record writes what the run left in its state", async (t) => {
     lastError: "last output",
     reviseRounds: 3,
   });
+});
+
+test("record keeps the lesson of an item that was revised, before the ledger entry", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const learned: Learned[] = [];
+  const inLedger: boolean[] = [];
+  const deps = {
+    ...options.deps,
+    remember: async (lesson: Learned) => {
+      learned.push(lesson);
+      inLedger.push(ledger.has("todo-1"));
+    },
+  };
+
+  await recordStep(deps, {
+    item,
+    code: { summary: "Added the tests." },
+    merge: { merged: true },
+    revise: { round: 1, exhausted: false, cause: "check", feedback: "1 test failed" },
+  });
+
+  assert.deepEqual(learned, [
+    {
+      item: ITEM,
+      outcome: "merged",
+      rounds: 1,
+      cause: "check",
+      feedback: "1 test failed",
+      summary: "Added the tests.",
+    },
+  ]);
+  assert.deepEqual(inLedger, [false]);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+});
+
+test("record asks for no lesson without a revision, and survives a memory that fails", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  let asked = 0;
+  const deps = {
+    ...options.deps,
+    remember: async () => {
+      asked += 1;
+      throw new Error("the memory file is locked");
+    },
+  };
+
+  await recordStep(deps, { item, code: { summary: "Done." }, merge: { merged: true } });
+  assert.equal(asked, 0);
+
+  const other = { ...item, id: "todo-2" };
+  const written = await recordStep(deps, {
+    item: other,
+    merge: { merged: true },
+    revise: { round: 1, cause: "gate", feedback: "finding" },
+  });
+
+  assert.equal(asked, 1);
+  assert.equal(written.outcome, "merged");
+  assert.equal(ledger.entries().length, 2);
 });
 
 test("a step refuses an input that is not a backlog item", async (t) => {

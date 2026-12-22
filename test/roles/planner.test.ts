@@ -4,6 +4,8 @@ import {
   PLANNER_AGENT_ID,
   PLANNER_INPUT_TEMPLATE,
   PLANNER_INSTRUCTIONS,
+  PLANNER_MEMORY,
+  PLANNER_RECALL_LIMIT,
   plannerAgent,
 } from "../../src/roles/planner.ts";
 
@@ -21,6 +23,21 @@ test("the instructions ask for a brief with acceptance criteria", () => {
   assert.match(PLANNER_INSTRUCTIONS, /Acceptance criteria/);
   assert.match(PLANNER_INSTRUCTIONS, /npm run check/);
   assert.match(PLANNER_INSTRUCTIONS, /Nobody can answer questions/);
+});
+
+test("the planner recalls the lessons kept for it, and only reads the memory", () => {
+  const { memory } = plannerAgent("fake").spec;
+
+  assert.deepEqual(memory, PLANNER_MEMORY);
+  assert.equal(memory?.enabled, true);
+  assert.deepEqual(memory?.scopes, ["agent"]);
+  assert.equal(memory?.topK, PLANNER_RECALL_LIMIT);
+  // Nothing is written back, and nothing in the recall calls the model.
+  assert.equal(memory?.writeUserMessages, false);
+  assert.equal(memory?.writeAssistantMessages, false);
+  assert.equal(memory?.proceduralLearning, false);
+  assert.equal(memory?.retrieval?.answerTimeSelection, false);
+  assert.match(PLANNER_INSTRUCTIONS, /lessons of earlier nights/);
 });
 
 test("the input template reads every field of the item", () => {

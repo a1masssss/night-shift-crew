@@ -39,6 +39,7 @@ test("the state of the crew has one place each under the state directory", () =>
     ledger: join(".nightshift", "ledger.jsonl"),
     checkpoints: join(".nightshift", "checkpoints"),
     tirion: join(".nightshift", "tirion"),
+    memory: join(".nightshift", "memory"),
   });
   assert.equal(RUNS_DIR, "runs");
 });
