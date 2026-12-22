@@ -33,6 +33,8 @@ plan → code → verify → open_pr → gate → merge → record
 
 `verify` runs `npm run check` in the worktree. `gate` polls the SonarQube quality gate and the GitHub checks of the pull request. Anything that is not green goes through `revise`, which hands the failure back to Tirion in the same session. After 3 revise rounds the pull request is closed, the item is labelled `needs-human` and the reason is recorded.
 
+Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger its worktree is freed: a merged item's worktree is removed, any other keeps its files for a human and loses only `node_modules`. The branch stays either way.
+
 The supervisor loops over the backlog until the configured end time, then runs the Reporter.
 
 ## Pulling the plug
@@ -68,6 +70,19 @@ npm run nightshift -- report    # write the morning report now
 ```
 
 `status` reads only what is on disk and needs no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+
+### What Tirion may run
+
+Tirion runs with `--prompt-permission-mode fail-on-ask`: a command that needs approval is refused, and the run ends as a failed attempt that uses a revise round. On the crew's first night that cost an item two rounds, one for an inline `node -e` and one for `npm ci` in a worktree without `node_modules`. The Coder's prompt now names both, and the worktree comes with its dependencies.
+
+A command that reaches the network is refused the same way, and `--allow-network` does not change that under `fail-on-ask`. An item of the `dependencies` source needs `npm install`, so it only succeeds when a rule in Tirion's own User or Local settings allows it:
+
+```toml
+[permissions]
+allow = ["NetCommand(npm install *)"]
+```
+
+Without that rule such an item ends as `needs-human` after its revise rounds. Leave `dependencies` out of `sources` to skip them.
 
 ### Configuration
 
@@ -133,7 +148,7 @@ Every number, link and list in the report comes from the ledger, the run log and
   checkpoints/          the latest workflow checkpoint of each item in flight
   tirion/<item-id>/     the result file and session export of each Tirion run
   memory/               the lessons the crew keeps across nights
-  worktrees/            one git worktree per item, inside the target checkout
+  worktrees/            one git worktree per item in flight or left for a human, inside the target checkout
 ```
 
 ## Memory
