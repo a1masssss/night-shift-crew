@@ -513,10 +513,16 @@ test("a run log can keep the activity from what is written to it", (t) => {
 
 test("the wall sleep ends early when its signal fires", async () => {
   const controller = new AbortController();
+  let woke = false;
 
-  const sleeping = wallSleepUnless(3_600_000, controller.signal);
+  const sleeping = wallSleepUnless(3_600_000, controller.signal).then(() => {
+    woke = true;
+  });
+  await Promise.resolve();
+  assert.equal(woke, false);
   controller.abort();
   await sleeping;
+  assert.equal(woke, true);
   await wallSleepUnless(3_600_000, controller.signal);
   await wallSleepUnless(0, new AbortController().signal);
 });
