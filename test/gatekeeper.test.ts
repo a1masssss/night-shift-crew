@@ -1,0 +1,677 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseConfig } from "../src/config.ts";
+import {
+  CrewGatekeeper,
+  createGatekeeper,
+  GIVE_UP_MARKER,
+  type GitHubApi,
+  pullRequestBody,
+  pullRequestTitle,
+  pushArgs,
+  type SonarApi,
+} from "../src/gatekeeper.ts";
+import {
+  type Check,
+  githubIssueItemId,
+  type MergeOutcome,
+  type NewPullRequest,
+  type PullRequest,
+} from "../src/github.ts";
+import { HttpError } from "../src/http.ts";
+import type { BacklogItem } from "../src/item.ts";
+import type { Reviewer, ReviewRequest } from "../src/roles/gatekeeper.ts";
+import type { PullRequestAnalysis } from "../src/sonar.ts";
+import { runTask } from "../src/workflow.ts";
+import type { CommandOptions } from "../src/worktree.ts";
+import { ITEM, taskFixture } from "./fakes.ts";
+import { fakeFetch, tempDir } from "./helpers.ts";
+
+const SHA = "abc1234def";
+const BRANCH = "night/todo-1";
+const WORKTREE = "/repo/.nightshift/worktrees/todo-1";
+const REMOTE = "https://github.com/acme/app.git";
+const URL = "https://github.com/acme/app/pull/7";
+const PR: PullRequest = {
+  number: 7,
+  url: URL,
+  state: "open",
+  merged: false,
+  branch: BRANCH,
+  headSha: SHA,
+};
+const REF = { number: 7, url: URL };
+const TOKEN = "t0ken-value";
+const ISSUE_ITEM: BacklogItem = {
+  ...ITEM,
+  id: githubIssueItemId(42),
+  source: "github-issues",
+};
+
+const PASSED: Check = { name: "check", state: "passed", result: "success" };
+const RUNNING: Check = { name: "check", state: "pending", result: "in_progress" };
+const FAILED: Check = { name: "lint", state: "failed", result: "failure" };
+
+function analysis(status: string, sha = SHA): PullRequestAnalysis {
+  return { pullRequest: 7, status, sha };
+}
+
+const RAW_FINDINGS = [
+  "SonarQube quality gate conditions not met:",
+  "- new_coverage is 61.5 (fails when LT 80)",
+  "",
+  "Open SonarQube issues on the pull request (1):",
+  "- src/list.ts:12 [MINOR typescript:S1481] Remove this unused variable.",
+].join("\n");
+
+/** Each call gets the next entry; the last one repeats. An `Error` entry is thrown. */
+type Script<T> = readonly (T | Error)[];
+
+interface Scenario {
+  /** The pull requests GitHub holds at the start. */
+  readonly prs?: readonly PullRequest[];
+  readonly checks?: Script<Check[]>;
+  readonly analyses?: Script<PullRequestAnalysis | undefined>;
+  /** Exit codes of `git push`, in order; 0 when absent. */
+  readonly pushes?: readonly number[];
+  readonly merge?: MergeOutcome;
+  readonly createError?: Error;
+  /** The first lookup by branch does not see the pull request yet. */
+  readonly lateList?: boolean;
+  readonly comments?: readonly string[];
+  readonly reviewer?: Reviewer;
+  /** The message of the one issue SonarQube reports. */
+  readonly issueMessage?: string;
+  readonly sonarDown?: boolean;
+  readonly gateTimeoutMs?: number;
+}
+
+function served<T>(script: Script<T>, counter: { n: number }): T {
+  const entry = script[Math.min(counter.n, script.length - 1)] as T | Error;
+  counter.n += 1;
+  if (entry instanceof Error) throw entry;
+  return entry;
+}
+
+/** A Gatekeeper on an in-memory GitHub and SonarQube, a fake `git push` and a clock that only sleeps move. */
+function setup(scenario: Scenario = {}) {
+  const prs = [...(scenario.prs ?? [])];
+  const calls: string[] = [];
+  const created: NewPullRequest[] = [];
+  const comments = [...(scenario.comments ?? [])];
+  const pushes: { args: readonly string[]; options: CommandOptions }[] = [];
+  const sleeps: number[] = [];
+  const sonarCalls: string[] = [];
+  const counters = { checks: { n: 0 }, analyses: { n: 0 }, finds: { n: 0 } };
+  let time = Date.parse("2026-12-22T20:00:00.000Z");
+
+  const change = (number: number, fields: Partial<PullRequest>) => {
+    const index = prs.findIndex((pr) => pr.number === number);
+    prs[index] = { ...(prs[index] as PullRequest), ...fields };
+  };
+  const github: GitHubApi = {
+    findPullRequest: async (branch) => {
+      calls.push(`find ${branch}`);
+      counters.finds.n += 1;
+      if (scenario.lateList && counters.finds.n === 1) return undefined;
+      return prs.find((pr) => pr.branch === branch);
+    },
+    getPullRequest: async (number) => {
+      const pr = prs.find((entry) => entry.number === number);
+      if (!pr) throw new HttpError(`GitHub GET /pulls/${number}`, 404, "");
+      return pr;
+    },
+    createPullRequest: async (request) => {
+      calls.push(`create ${request.branch}`);
+      created.push(request);
+      if (scenario.createError) throw scenario.createError;
+      prs.push({ ...PR, branch: request.branch });
+      return prs.at(-1) as PullRequest;
+    },
+    checks: async (sha) => {
+      calls.push(`checks ${sha}`);
+      return served(scenario.checks ?? [[PASSED]], counters.checks);
+    },
+    mergePullRequest: async (number, sha, method) => {
+      calls.push(`merge ${number} ${sha} ${method}`);
+      const outcome = scenario.merge ?? {
+        merged: true,
+        message: "Pull Request successfully merged",
+      };
+      if (outcome.merged) change(number, { state: "closed", merged: true });
+      return outcome;
+    },
+    closePullRequest: async (number) => {
+      calls.push(`close ${number}`);
+      change(number, { state: "closed" });
+    },
+    addLabels: async (number, labels) => void calls.push(`label ${number} ${labels.join(",")}`),
+    comments: async () => [...comments],
+    comment: async (number, body) => {
+      calls.push(`comment ${number}`);
+      comments.push(body);
+    },
+  };
+  const sonar: SonarApi = {
+    pullRequestAnalysis: async () =>
+      served(scenario.analyses ?? [analysis("OK")], counters.analyses),
+    qualityGate: async (scope) => {
+      sonarCalls.push(`gate ${scope?.pullRequest}`);
+      if (scenario.sonarDown) throw new Error("SonarQube is down");
+      return {
+        status: "ERROR",
+        conditions: [
+          {
+            metric: "new_coverage",
+            status: "ERROR",
+            comparator: "LT",
+            threshold: "80",
+            actual: "61.5",
+          },
+        ],
+      };
+    },
+    issues: async (scope, limit) => {
+      sonarCalls.push(`issues ${scope?.pullRequest} ${limit}`);
+      const issue = {
+        key: "k1",
+        rule: "typescript:S1481",
+        severity: "MINOR",
+        type: "CODE_SMELL",
+        file: "src/list.ts",
+        line: 12,
+        message: scenario.issueMessage ?? "Remove this unused variable.",
+      };
+      return { total: 1, items: [issue] };
+    },
+    hotspots: async (scope, limit) => {
+      sonarCalls.push(`hotspots ${scope?.pullRequest} ${limit}`);
+      return { total: 0, items: [] };
+    },
+  };
+  const gatekeeper = new CrewGatekeeper({
+    github,
+    sonar,
+    token: TOKEN,
+    remote: REMOTE,
+    gateTimeoutMs: scenario.gateTimeoutMs ?? 90_000,
+    gatePollMs: 30_000,
+    run: async (command, args, options) => {
+      assert.equal(command, "git");
+      pushes.push({ args, options });
+      const exitCode = scenario.pushes?.[pushes.length - 1] ?? 0;
+      return { exitCode, stdout: "", stderr: exitCode === 0 ? "" : "fatal: unable to access" };
+    },
+    now: () => new Date(time),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      time += ms;
+    },
+    ...(scenario.reviewer ? { reviewer: scenario.reviewer } : {}),
+  });
+  return { gatekeeper, prs, calls, created, comments, pushes, sleeps, sonarCalls };
+}
+
+const OPEN_REQUEST = { item: ITEM, branch: BRANCH, worktree: WORKTREE, brief: "Goal: fix it." };
+
+test("the push sends the branch with a credential that is in no argument", () => {
+  const args = pushArgs(REMOTE, BRANCH);
+
+  assert.deepEqual(args.slice(-4), [
+    "push",
+    "--force",
+    REMOTE,
+    `refs/heads/${BRANCH}:refs/heads/${BRANCH}`,
+  ]);
+  // The helpers of the machine are dropped first, then the one that reads the environment.
+  assert.deepEqual(args.slice(0, 3), ["-c", "credential.helper=", "-c"]);
+  assert.match(String(args[3]), /^credential\.helper=!f\(\) \{ .*"\$GITHUB_TOKEN"; \}; f$/);
+});
+
+test("open_pr pushes the branch and opens its pull request against main", async () => {
+  const { gatekeeper, calls, created, pushes } = setup();
+
+  const pr = await gatekeeper.openPr(OPEN_REQUEST);
+
+  assert.deepEqual(pr, { number: 7, url: URL, created: true });
+  assert.deepEqual(calls, [`find ${BRANCH}`, `create ${BRANCH}`]);
+  assert.deepEqual(created, [
+    {
+      branch: BRANCH,
+      base: "main",
+      title: "Handle the empty list",
+      body: pullRequestBody(ITEM, "Goal: fix it."),
+    },
+  ]);
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(pushes[0]?.args, pushArgs(REMOTE, BRANCH));
+  assert.deepEqual(pushes[0]?.options, {
+    cwd: WORKTREE,
+    timeoutMs: 300_000,
+    env: { GITHUB_TOKEN: TOKEN, GIT_TERMINAL_PROMPT: "0" },
+  });
+  // The token reaches git through the environment only.
+  assert.ok(!pushes[0]?.args.join(" ").includes(TOKEN));
+});
+
+test("open_pr reuses the pull request the branch has", async () => {
+  const { gatekeeper, calls, pushes } = setup({ prs: [PR] });
+
+  assert.deepEqual(await gatekeeper.openPr(OPEN_REQUEST), { number: 7, url: URL, created: false });
+  // The new commits of a revision are pushed all the same.
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(calls, [`find ${BRANCH}`]);
+});
+
+test("a failed push is tried again, then it is an error with git's words", async () => {
+  const flaky = setup({ pushes: [1, 128, 0] });
+  const down = setup({ pushes: [1, 1, 1, 0] });
+
+  assert.equal((await flaky.gatekeeper.openPr(OPEN_REQUEST)).created, true);
+  assert.deepEqual(flaky.sleeps, [10_000, 20_000]);
+  await assert.rejects(
+    down.gatekeeper.openPr(OPEN_REQUEST),
+    /git push failed for night\/todo-1: fatal: unable to access/,
+  );
+  assert.equal(down.pushes.length, 3);
+  assert.deepEqual(down.calls, []);
+});
+
+test("a pull request GitHub says exists already is found and reused", async () => {
+  const exists = new HttpError("GitHub POST /pulls", 422, '{"message":"Validation Failed"}');
+  const late = setup({ prs: [PR], lateList: true, createError: exists });
+  const absent = setup({ createError: exists });
+  const down = setup({ createError: new HttpError("GitHub POST /pulls", 500, "oops") });
+
+  assert.deepEqual(await late.gatekeeper.openPr(OPEN_REQUEST), {
+    number: 7,
+    url: URL,
+    created: false,
+  });
+  assert.deepEqual(late.calls, [`find ${BRANCH}`, `create ${BRANCH}`, `find ${BRANCH}`]);
+  // Refused for another reason, such as a branch with no commits: the error stands.
+  await assert.rejects(absent.gatekeeper.openPr(OPEN_REQUEST), /422 Validation Failed/);
+  await assert.rejects(down.gatekeeper.openPr(OPEN_REQUEST), /500 oops/);
+  assert.deepEqual(down.calls, [`find ${BRANCH}`, `create ${BRANCH}`]);
+});
+
+test("the pull request carries the brief and where the work came from", () => {
+  assert.equal(
+    pullRequestBody(ITEM, "  Goal: fix it.\n"),
+    [
+      "Goal: fix it.",
+      "---",
+      "Work item `todo-1` (source: todo).",
+      "Opened by the Night Shift crew. It is merged once the SonarQube quality gate and the GitHub checks pass.",
+    ].join("\n\n"),
+  );
+  assert.match(
+    pullRequestBody(ISSUE_ITEM, ""),
+    /^---\n\nWork item `github-issue-42` \(source: github-issues\)\. Closes #42\.\n\n/,
+  );
+  assert.equal(pullRequestBody(ITEM, "x".repeat(70_000)).indexOf("\n\n---"), 60_000);
+  assert.equal(pullRequestTitle({ ...ITEM, title: "  Fix\n the   list " }), "Fix the list");
+  assert.equal(pullRequestTitle({ ...ITEM, title: " " }), "todo-1");
+  assert.equal(pullRequestTitle({ ...ITEM, title: "x".repeat(300) }).length, 200);
+});
+
+test("a green gate is reported at once", async () => {
+  const { gatekeeper, calls, sleeps, sonarCalls } = setup({ prs: [PR] });
+
+  assert.deepEqual(await gatekeeper.gate({ item: ITEM, pr: REF }), {
+    green: true,
+    summary: "SonarQube quality gate passed, 1 GitHub check passed",
+    findings: "",
+  });
+  assert.deepEqual(calls, [`checks ${SHA}`]);
+  assert.deepEqual(sleeps, []);
+  assert.deepEqual(sonarCalls, []);
+});
+
+test("the gate waits for the checks and for the analysis of the head commit", async () => {
+  const { gatekeeper, sleeps } = setup({
+    prs: [PR],
+    checks: [[RUNNING], [RUNNING], [PASSED]],
+    // No analysis yet, then the one of the commit before the revision, then the head's.
+    analyses: [undefined, analysis("ERROR", "older"), analysis("OK", "older"), analysis("OK")],
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF });
+
+  assert.equal(result.green, true);
+  assert.deepEqual(sleeps, [30_000, 30_000, 30_000]);
+});
+
+test("a red quality gate comes back with the agent's note and the findings", async () => {
+  const asked: ReviewRequest[] = [];
+  const { gatekeeper, sonarCalls, sleeps } = setup({
+    prs: [PR],
+    analyses: [analysis("ERROR")],
+    reviewer: async (request) => {
+      asked.push(request);
+      return "  1. src/list.ts:12: remove the unused variable.\n";
+    },
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF });
+
+  assert.deepEqual(result, {
+    green: false,
+    summary: "SonarQube quality gate failed",
+    findings: `1. src/list.ts:12: remove the unused variable.\n\nReported by the gate:\n${RAW_FINDINGS}`,
+  });
+  assert.deepEqual(asked, [
+    { item: ITEM, pr: 7, summary: "SonarQube quality gate failed", findings: RAW_FINDINGS },
+  ]);
+  assert.deepEqual(sonarCalls, ["gate 7", "issues 7 20", "hotspots 7 20"]);
+  assert.deepEqual(sleeps, []);
+});
+
+test("without a usable note the findings go to the Coder as they are", async () => {
+  const red = { prs: [PR], analyses: [analysis("ERROR")] };
+  const none = setup(red);
+  const broken = setup({
+    ...red,
+    reviewer: async () => {
+      throw new Error("the model is down");
+    },
+  });
+  const silent = setup({ ...red, reviewer: async () => "  " });
+
+  for (const { gatekeeper } of [none, broken, silent]) {
+    assert.equal((await gatekeeper.gate({ item: ITEM, pr: REF })).findings, RAW_FINDINGS);
+  }
+});
+
+test("the findings stay within what the workflow keeps", async () => {
+  const { gatekeeper } = setup({
+    prs: [PR],
+    analyses: [analysis("ERROR")],
+    issueMessage: "y".repeat(200),
+    checks: [
+      Array.from({ length: 60 }, (_, n) => ({ ...FAILED, name: `lint-${"n".repeat(40)}-${n}` })),
+    ],
+    reviewer: async () => "n".repeat(5000),
+  });
+
+  const { findings } = await gatekeeper.gate({ item: ITEM, pr: REF });
+
+  assert.ok(findings.length <= 4000, String(findings.length));
+  assert.match(findings, /^n{1500}\n\nReported by the gate:\nFailed GitHub checks:\n- lint-/);
+});
+
+test("a failed check alone is red without asking SonarQube for findings", async () => {
+  const asked: ReviewRequest[] = [];
+  const { gatekeeper, sonarCalls } = setup({
+    prs: [PR],
+    checks: [[PASSED, FAILED]],
+    analyses: [undefined],
+    reviewer: async (request) => {
+      asked.push(request);
+      return "Fix lint.";
+    },
+  });
+
+  assert.deepEqual(await gatekeeper.gate({ item: ITEM, pr: REF }), {
+    green: false,
+    summary: "GitHub checks failed (lint)",
+    findings: "Fix lint.\n\nReported by the gate:\nFailed GitHub checks:\n- lint: failure",
+  });
+  assert.deepEqual(sonarCalls, []);
+  assert.equal(asked.length, 1);
+});
+
+test("a red gate whose details cannot be read is still red", async () => {
+  let asked = 0;
+  const { gatekeeper } = setup({
+    prs: [PR],
+    analyses: [analysis("ERROR")],
+    sonarDown: true,
+    reviewer: async () => {
+      asked += 1;
+      return "note";
+    },
+  });
+
+  assert.deepEqual(await gatekeeper.gate({ item: ITEM, pr: REF }), {
+    green: false,
+    summary: "SonarQube quality gate failed",
+    findings: "",
+  });
+  // Nothing to word.
+  assert.equal(asked, 0);
+});
+
+test("a gate with no verdict in time is not green and says what it waited for", async () => {
+  const { gatekeeper, sleeps, calls } = setup({
+    prs: [PR],
+    checks: [[RUNNING]],
+    analyses: [undefined],
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF });
+
+  assert.equal(result.green, false);
+  assert.equal(
+    result.summary,
+    "No verdict after 2 minutes: still waiting for the SonarQube analysis of abc1234 and GitHub checks (check)",
+  );
+  assert.match(result.findings, /^No verdict after 2 minutes: .*\.\nMake sure the branch builds/);
+  assert.deepEqual(sleeps, [30_000, 30_000, 30_000]);
+  assert.equal(calls.length, 4);
+});
+
+test("the gate rides out a service that is down for a while", async () => {
+  const outage = new HttpError("GitHub GET /check-runs", 503, "");
+  const { gatekeeper, sleeps } = setup({
+    prs: [PR],
+    checks: [outage, new Error("ECONNRESET"), [PASSED]],
+  });
+
+  assert.equal((await gatekeeper.gate({ item: ITEM, pr: REF })).green, true);
+  assert.deepEqual(sleeps, [30_000, 30_000]);
+});
+
+test("the gate keeps the last reading through an outage, and fails with none at all", async () => {
+  const outage = new HttpError("SonarQube GET /api/project_pull_requests/list", 503, "");
+  const late = setup({ prs: [PR], checks: [[RUNNING]], analyses: [undefined, outage] });
+  const never = setup({ prs: [PR], analyses: [outage] });
+
+  assert.match(
+    (await late.gatekeeper.gate({ item: ITEM, pr: REF })).summary,
+    /^No verdict after 2 minutes: still waiting for the SonarQube analysis/,
+  );
+  await assert.rejects(never.gatekeeper.gate({ item: ITEM, pr: REF }), /failed: 503/);
+  assert.equal(never.sleeps.length, 3);
+});
+
+test("the gate does not wait on an answer that will not change", async () => {
+  const denied = new HttpError("SonarQube GET /api/project_pull_requests/list", 401, "");
+  const refused = setup({ prs: [PR], analyses: [denied] });
+  const missing = setup();
+
+  await assert.rejects(refused.gatekeeper.gate({ item: ITEM, pr: REF }), /failed: 401/);
+  await assert.rejects(missing.gatekeeper.gate({ item: ITEM, pr: REF }), /failed: 404/);
+  assert.deepEqual([...refused.sleeps, ...missing.sleeps], []);
+});
+
+test("merge squashes the commit the gate is green for", async () => {
+  const { gatekeeper, calls, prs } = setup({ prs: [PR] });
+
+  assert.deepEqual(await gatekeeper.merge({ item: ITEM, pr: REF }), { merged: true });
+  assert.deepEqual(calls, [`checks ${SHA}`, `merge 7 ${SHA} squash`]);
+  assert.equal(prs[0]?.merged, true);
+});
+
+test("a merged pull request is not merged again", async () => {
+  const { gatekeeper, calls } = setup({ prs: [{ ...PR, state: "closed", merged: true }] });
+
+  assert.deepEqual(await gatekeeper.merge({ item: ITEM, pr: REF }), { merged: true });
+  assert.deepEqual(calls, []);
+});
+
+test("a pull request that was closed is not merged", async () => {
+  const { gatekeeper, calls } = setup({ prs: [{ ...PR, state: "closed" }] });
+
+  assert.deepEqual(await gatekeeper.merge({ item: ITEM, pr: REF }), {
+    merged: false,
+    reason: "Pull request #7 was closed without a merge",
+  });
+  assert.deepEqual(calls, []);
+});
+
+test("nothing merges unless the gate is green for the head", async () => {
+  const red = setup({ prs: [PR], analyses: [analysis("ERROR")] });
+  const moved = setup({ prs: [PR], analyses: [analysis("OK", "older")] });
+  const running = setup({ prs: [PR], checks: [[RUNNING]] });
+
+  for (const { gatekeeper, calls } of [red, moved, running]) {
+    assert.deepEqual(await gatekeeper.merge({ item: ITEM, pr: REF }), {
+      merged: false,
+      reason: "The gate is not green for abc1234, the head of #7",
+    });
+    assert.deepEqual(calls, [`checks ${SHA}`]);
+  }
+});
+
+test("a merge GitHub refuses comes back with its reason", async () => {
+  const blocked = setup({
+    prs: [PR],
+    merge: { merged: false, message: "405 Pull Request is not mergeable" },
+  });
+  const mute = setup({ prs: [PR], merge: { merged: false, message: "" } });
+
+  assert.deepEqual(await blocked.gatekeeper.merge({ item: ITEM, pr: REF }), {
+    merged: false,
+    reason: "405 Pull Request is not mergeable",
+  });
+  assert.deepEqual(await mute.gatekeeper.merge({ item: ITEM, pr: REF }), {
+    merged: false,
+    reason: "GitHub did not merge the pull request",
+  });
+});
+
+test("giving up labels the pull request, says why once and closes it", async () => {
+  const { gatekeeper, calls, comments, prs } = setup({ prs: [PR] });
+  const request = { item: ITEM, pr: REF, reason: "Not green after 3 revise rounds" };
+
+  await gatekeeper.giveUp(request);
+
+  assert.deepEqual(calls, ["label 7 needs-human", "comment 7", "close 7"]);
+  assert.equal(prs[0]?.state, "closed");
+  assert.equal(comments.length, 1);
+  assert.ok(comments[0]?.startsWith(`${GIVE_UP_MARKER}\nThe Night Shift crew stopped work`));
+  assert.ok(comments[0]?.endsWith("\n\nNot green after 3 revise rounds"));
+
+  // The step runs again after a kill: nothing is said or closed twice.
+  await gatekeeper.giveUp(request);
+
+  assert.deepEqual(calls.slice(3), ["label 7 needs-human"]);
+  assert.equal(comments.length, 1);
+});
+
+test("a run killed between the comment and the close only closes", async () => {
+  const { gatekeeper, calls } = setup({ prs: [PR], comments: [`${GIVE_UP_MARKER}\nearlier`] });
+
+  await gatekeeper.giveUp({ item: ITEM, pr: REF, reason: "r" });
+
+  assert.deepEqual(calls, ["label 7 needs-human", "close 7"]);
+});
+
+test("giving up labels the GitHub issue an item came from", async () => {
+  const both = setup({ prs: [PR] });
+  const issueOnly = setup();
+  const nothing = setup();
+
+  await both.gatekeeper.giveUp({ item: ISSUE_ITEM, pr: REF, reason: "r" });
+  await issueOnly.gatekeeper.giveUp({ item: ISSUE_ITEM, reason: "r" });
+  await nothing.gatekeeper.giveUp({ item: ITEM, reason: "r" });
+
+  assert.deepEqual(both.calls, [
+    "label 42 needs-human",
+    "label 7 needs-human",
+    "comment 7",
+    "close 7",
+  ]);
+  assert.deepEqual(issueOnly.calls, ["label 42 needs-human"]);
+  assert.deepEqual(nothing.calls, []);
+});
+
+test("in the workflow a red gate goes back to the Coder and the green one merges", async (t) => {
+  const { gatekeeper, calls, pushes } = setup({ analyses: [analysis("ERROR"), analysis("OK")] });
+  const { world, options } = taskFixture(tempDir(t));
+
+  const result = await runTask({ ...options, deps: { ...options.deps, gatekeeper } });
+
+  assert.equal(result.entry?.outcome, "merged");
+  assert.equal(result.entry?.pr, URL);
+  assert.equal(result.entry?.reviseRounds, 1);
+  assert.deepEqual(result.entry?.detail, {
+    gate: "SonarQube quality gate passed, 1 GitHub check passed",
+  });
+  assert.match(
+    String(world.startsOf("code")[1]?.prompt),
+    /did not pass the quality gate\. Findings:\nSonarQube quality gate conditions not met:\n- new_coverage is 61\.5/,
+  );
+  // One pull request for both rounds, pushed to twice and merged once.
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(
+    calls.filter((call) => !call.startsWith("checks")),
+    [`find ${BRANCH}`, `create ${BRANCH}`, `find ${BRANCH}`, `merge 7 ${SHA} squash`],
+  );
+});
+
+test("the gatekeeper of a configuration talks to its repository and its project", async () => {
+  const config = parseConfig({
+    target: { repo: "acme/app" },
+    sonar: { projectKey: "acme_app" },
+    limits: { gateTimeoutMinutes: 1, gatePollSeconds: 30 },
+  });
+  const apiPr = { number: 7, html_url: URL, state: "open", head: { ref: BRANCH, sha: SHA } };
+  const { fetch, requests } = fakeFetch({
+    "/pulls?": { json: [apiPr] },
+    "/pulls/7": { json: apiPr },
+    "/check-runs": { json: { check_runs: [{ name: "check", status: "queued" }] } },
+    "/status": { json: { statuses: [] } },
+    "/api/project_pull_requests/list": { json: { pullRequests: [] } },
+  });
+  const pushed: string[] = [];
+  const sleeps: number[] = [];
+  let time = 0;
+  const gatekeeper = createGatekeeper({
+    config,
+    secrets: { githubToken: "gh-credential", sonarqubeToken: "sq-credential" },
+    fetch,
+    run: async (_command, args) => {
+      pushed.push(String(args.at(-2)));
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    now: () => new Date(time),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      time += ms;
+    },
+  });
+
+  const pr = await gatekeeper.openPr(OPEN_REQUEST);
+  const gate = await gatekeeper.gate({ item: ITEM, pr });
+
+  assert.deepEqual(pr, { number: 7, url: URL, created: false });
+  assert.deepEqual(pushed, ["https://github.com/acme/app.git"]);
+  assert.match(gate.summary, /^No verdict after 1 minute: /);
+  assert.deepEqual(sleeps, [30_000, 30_000]);
+  const authorization = (host: string) =>
+    new Set(
+      requests
+        .filter((request) => request.url.startsWith(host))
+        .map((request) => request.headers.Authorization),
+    );
+  assert.deepEqual(
+    authorization("https://api.github.com/repos/acme/app/"),
+    new Set(["Bearer gh-credential"]),
+  );
+  assert.deepEqual(
+    authorization("https://sonarcloud.io/api/project_pull_requests/list?project=acme_app"),
+    new Set(["Bearer sq-credential"]),
+  );
+});

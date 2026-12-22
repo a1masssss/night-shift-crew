@@ -1,0 +1,377 @@
+import type { NightshiftConfig, Secrets } from "./config.ts";
+import {
+  type GateReading,
+  gateFindings,
+  gateSummary,
+  gateVerdict,
+  type SonarFindings,
+  sonarVerdict,
+  timeoutFindings,
+  timeoutSummary,
+} from "./gate.ts";
+import { GitHubClient, githubIssueNumber, type MergeMethod, type PullRequest } from "./github.ts";
+import { type Fetch, HttpError, isTransient, type Sleep, wallSleep } from "./http.ts";
+import type { BacklogItem } from "./item.ts";
+import type { Reviewer, ReviewRequest } from "./roles/gatekeeper.ts";
+import { SonarClient } from "./sonar.ts";
+import type {
+  Gatekeeper,
+  GateResult,
+  MergeResult,
+  OpenedPullRequest,
+  PullRequestRef,
+} from "./steps.ts";
+import { outputTail, type RunCommand } from "./worktree.ts";
+
+/** The part of the GitHub client the Gatekeeper uses; tests pass a fake. */
+export type GitHubApi = Pick<
+  GitHubClient,
+  | "findPullRequest"
+  | "getPullRequest"
+  | "createPullRequest"
+  | "checks"
+  | "mergePullRequest"
+  | "closePullRequest"
+  | "addLabels"
+  | "comments"
+  | "comment"
+>;
+
+/** The part of the SonarQube client the Gatekeeper uses; tests pass a fake. */
+export type SonarApi = Pick<
+  SonarClient,
+  "pullRequestAnalysis" | "qualityGate" | "issues" | "hotspots"
+>;
+
+export const NEEDS_HUMAN_LABEL = "needs-human";
+export const DEFAULT_BASE_BRANCH = "main";
+export const DEFAULT_MERGE_METHOD: MergeMethod = "squash";
+
+/** Marks the crew's comment on a pull request it gave up on, so it is written once. */
+export const GIVE_UP_MARKER = "<!-- night-shift: needs-human -->";
+
+const PUSH_TIMEOUT_MS = 5 * 60_000;
+const PUSH_ATTEMPTS = 3;
+const PUSH_RETRY_MS = 10_000;
+
+/** Issues and hotspots listed in the findings of a red gate. */
+const FINDINGS_LIMIT = 20;
+// The workflow keeps the last 4000 characters of the findings: the two parts stay under that.
+const NOTE_CHARS = 1500;
+const RAW_CHARS = 2400;
+
+const TITLE_CHARS = 200;
+const BRIEF_CHARS = 60_000;
+
+/**
+ * Answers git's request for a credential from `GITHUB_TOKEN` in the environment of that one
+ * command, so the token is in no argument, no URL and no git configuration.
+ */
+const CREDENTIAL_HELPER =
+  '!f() { test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "$GITHUB_TOKEN"; }; f';
+
+/**
+ * The `git push` of an item's branch. The branch belongs to the crew and the worktree is its
+ * source of truth, so a branch the Coder rewrote replaces what was pushed before.
+ */
+export function pushArgs(remote: string, branch: string): string[] {
+  return [
+    // An empty value first: no helper of the machine is asked for, or told, a credential.
+    ...["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`],
+    ...["push", "--force", remote, `refs/heads/${branch}:refs/heads/${branch}`],
+  ];
+}
+
+export function pullRequestTitle(item: BacklogItem): string {
+  const title = item.title.replace(/\s+/g, " ").trim();
+  return (title === "" ? item.id : title).slice(0, TITLE_CHARS);
+}
+
+/** The description of an item's pull request: the Planner's brief and where the work came from. */
+export function pullRequestBody(item: BacklogItem, brief: string): string {
+  const issue = githubIssueNumber(item);
+  return [
+    brief.trim().slice(0, BRIEF_CHARS),
+    "---",
+    [
+      `Work item \`${item.id}\` (source: ${item.source}).`,
+      ...(issue === undefined ? [] : [`Closes #${issue}.`]),
+    ].join(" "),
+    "Opened by the Night Shift crew. It is merged once the SonarQube quality gate and the GitHub checks pass.",
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
+}
+
+export interface CrewGatekeeperOptions {
+  readonly github: GitHubApi;
+  readonly sonar: SonarApi;
+  /** Runs `git push`. */
+  readonly run: RunCommand;
+  /** `GITHUB_TOKEN`: set in the environment of `git push` alone. */
+  readonly token: string;
+  /** Where branches are pushed: the HTTPS URL of the target repository. */
+  readonly remote: string;
+  /** How long the gate step waits for a verdict. */
+  readonly gateTimeoutMs: number;
+  readonly gatePollMs: number;
+  /** @default "main" */
+  readonly baseBranch?: string;
+  /** @default "squash" */
+  readonly mergeMethod?: MergeMethod;
+  /** The Gatekeeper agent: words the findings of a red gate. Without it they go to the Coder raw. */
+  readonly reviewer?: Reviewer;
+  /** The clock. @default the wall clock */
+  readonly now?: () => Date;
+  readonly sleep?: Sleep;
+}
+
+function opened(pr: PullRequest, created: boolean): OpenedPullRequest {
+  return { number: pr.number, url: pr.url, created };
+}
+
+/**
+ * The Gatekeeper on the real services: git for the push, GitHub for the pull request and its
+ * checks, SonarQube for the quality gate. Every call looks at what is there before it acts, so
+ * the step that was running when the process died can run again.
+ */
+export class CrewGatekeeper implements Gatekeeper {
+  readonly #options: CrewGatekeeperOptions;
+  readonly #now: () => Date;
+  readonly #sleep: Sleep;
+
+  constructor(options: CrewGatekeeperOptions) {
+    this.#options = options;
+    this.#now = options.now ?? (() => new Date());
+    this.#sleep = options.sleep ?? wallSleep;
+  }
+
+  async openPr(request: {
+    readonly item: BacklogItem;
+    readonly branch: string;
+    readonly worktree: string;
+    readonly brief: string;
+  }): Promise<OpenedPullRequest> {
+    const { github } = this.#options;
+    const { item, branch } = request;
+    await this.#push(branch, request.worktree);
+    const existing = await github.findPullRequest(branch);
+    if (existing) return opened(existing, false);
+    try {
+      const created = await github.createPullRequest({
+        branch,
+        base: this.#options.baseBranch ?? DEFAULT_BASE_BRANCH,
+        title: pullRequestTitle(item),
+        body: pullRequestBody(item, request.brief),
+      });
+      return opened(created, true);
+    } catch (error) {
+      // GitHub refuses a second pull request of a branch: the list above had not caught up with
+      // the one a killed run opened.
+      const late = await this.#openedMeanwhile(branch, error);
+      if (!late) throw error;
+      return opened(late, false);
+    }
+  }
+
+  async #openedMeanwhile(branch: string, error: unknown): Promise<PullRequest | undefined> {
+    if (!(error instanceof HttpError) || error.status !== 422) return undefined;
+    return this.#options.github.findPullRequest(branch);
+  }
+
+  async #push(branch: string, worktree: string): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      const result = await this.#options.run("git", pushArgs(this.#options.remote, branch), {
+        cwd: worktree,
+        timeoutMs: PUSH_TIMEOUT_MS,
+        env: { GITHUB_TOKEN: this.#options.token, GIT_TERMINAL_PROMPT: "0" },
+      });
+      if (result.exitCode === 0) return;
+      if (attempt >= PUSH_ATTEMPTS) {
+        throw new Error(`git push failed for ${branch}: ${outputTail(result)}`);
+      }
+      await this.#sleep(PUSH_RETRY_MS * attempt);
+    }
+  }
+
+  /** What GitHub and SonarQube say about the head of the pull request now. */
+  async #read(pr: PullRequest): Promise<GateReading> {
+    const [checks, analysis] = await Promise.all([
+      this.#options.github.checks(pr.headSha),
+      this.#options.sonar.pullRequestAnalysis(pr.number),
+    ]);
+    return { headSha: pr.headSha, checks, ...(analysis ? { analysis } : {}) };
+  }
+
+  /** One reading, or the failure when a service could not be reached just now. */
+  async #poll(number: number): Promise<{ reading?: GateReading; failure?: unknown }> {
+    try {
+      return { reading: await this.#read(await this.#options.github.getPullRequest(number)) };
+    } catch (failure) {
+      if (!isTransient(failure)) throw failure;
+      return { failure };
+    }
+  }
+
+  async gate(request: {
+    readonly item: BacklogItem;
+    readonly pr: PullRequestRef;
+  }): Promise<GateResult> {
+    const { gateTimeoutMs, gatePollMs } = this.#options;
+    const deadline = this.#now().getTime() + gateTimeoutMs;
+    let last: GateReading | undefined;
+    for (;;) {
+      const { reading, failure } = await this.#poll(request.pr.number);
+      const verdict = reading ? gateVerdict(reading) : "pending";
+      if (reading && verdict === "green") {
+        return { green: true, summary: gateSummary(reading), findings: "" };
+      }
+      if (reading && verdict === "red") return this.#red(request.item, request.pr, reading);
+      last = reading ?? last;
+      if (this.#now().getTime() + gatePollMs > deadline) return this.#timedOut(last, failure);
+      await this.#sleep(gatePollMs);
+    }
+  }
+
+  #timedOut(last: GateReading | undefined, failure: unknown): GateResult {
+    // Not one reading in the whole wait: the services are down, which no revision fixes.
+    if (!last) throw failure ?? new Error("The gate gave no reading");
+    const { gateTimeoutMs } = this.#options;
+    return {
+      green: false,
+      summary: timeoutSummary(last, gateTimeoutMs),
+      findings: timeoutFindings(last, gateTimeoutMs),
+    };
+  }
+
+  async #red(item: BacklogItem, pr: PullRequestRef, reading: GateReading): Promise<GateResult> {
+    const summary = gateSummary(reading);
+    const sonar =
+      sonarVerdict(reading) === "red" ? await this.#sonarFindings(pr.number) : undefined;
+    const findings = gateFindings(reading, sonar).slice(0, RAW_CHARS);
+    return {
+      green: false,
+      summary,
+      findings: await this.#reviewed({ item, pr: pr.number, summary, findings }),
+    };
+  }
+
+  async #sonarFindings(pullRequest: number): Promise<SonarFindings | undefined> {
+    const { sonar } = this.#options;
+    try {
+      const [gate, issues, hotspots] = await Promise.all([
+        sonar.qualityGate({ pullRequest }),
+        sonar.issues({ pullRequest }, FINDINGS_LIMIT),
+        sonar.hotspots({ pullRequest }, FINDINGS_LIMIT),
+      ]);
+      return { conditions: gate.conditions, issues, hotspots };
+    } catch {
+      // The verdict stands without the details: the Coder is told the gate failed.
+      return undefined;
+    }
+  }
+
+  /** The Gatekeeper agent's review note, followed by what the gate reported. */
+  async #reviewed(request: ReviewRequest): Promise<string> {
+    const { reviewer } = this.#options;
+    if (!reviewer || request.findings === "") return request.findings;
+    let note = "";
+    try {
+      note = (await reviewer(request)).trim().slice(0, NOTE_CHARS);
+    } catch {
+      // The note is a convenience; the findings are the facts and go to the Coder either way.
+    }
+    return note === "" ? request.findings : `${note}\n\nReported by the gate:\n${request.findings}`;
+  }
+
+  /**
+   * Merges the pull request unless it is merged already. The gate is read once more for the
+   * commit that is merged, and GitHub refuses the merge when the head has moved since.
+   */
+  async merge(request: {
+    readonly item: BacklogItem;
+    readonly pr: PullRequestRef;
+  }): Promise<MergeResult> {
+    const { github } = this.#options;
+    const pr = await github.getPullRequest(request.pr.number);
+    if (pr.merged) return { merged: true };
+    if (pr.state !== "open") {
+      return { merged: false, reason: `Pull request #${pr.number} was closed without a merge` };
+    }
+    const reading = await this.#read(pr);
+    if (gateVerdict(reading) !== "green") {
+      const sha = pr.headSha.slice(0, 7);
+      return {
+        merged: false,
+        reason: `The gate is not green for ${sha}, the head of #${pr.number}`,
+      };
+    }
+    const outcome = await github.mergePullRequest(
+      pr.number,
+      pr.headSha,
+      this.#options.mergeMethod ?? DEFAULT_MERGE_METHOD,
+    );
+    if (outcome.merged) return { merged: true };
+    return { merged: false, reason: outcome.message || "GitHub did not merge the pull request" };
+  }
+
+  /**
+   * Labels what there is to label `needs-human` (the GitHub issue the item came from, and the
+   * pull request), says why on the pull request and closes it. An item with neither has its
+   * ledger entry only.
+   */
+  async giveUp(request: {
+    readonly item: BacklogItem;
+    readonly pr?: PullRequestRef;
+    readonly reason: string;
+  }): Promise<void> {
+    const { github } = this.#options;
+    const issue = githubIssueNumber(request.item);
+    if (issue !== undefined) await github.addLabels(issue, [NEEDS_HUMAN_LABEL]);
+    if (!request.pr) return;
+    const { number } = request.pr;
+    await github.addLabels(number, [NEEDS_HUMAN_LABEL]);
+    const pr = await github.getPullRequest(number);
+    if (pr.state !== "open") return;
+    const said = await github.comments(number);
+    if (!said.some((comment) => comment.includes(GIVE_UP_MARKER))) {
+      await github.comment(
+        number,
+        `${GIVE_UP_MARKER}\nThe Night Shift crew stopped work on this pull request and left it for a human.\n\n${request.reason}`,
+      );
+    }
+    await github.closePullRequest(number);
+  }
+}
+
+export interface GatekeeperSetup {
+  readonly config: NightshiftConfig;
+  readonly secrets: Pick<Secrets, "githubToken" | "sonarqubeToken">;
+  /** Runs `git push`, in the sandbox of the target repository. */
+  readonly run: RunCommand;
+  readonly reviewer?: Reviewer;
+  readonly fetch?: Fetch;
+  readonly now?: () => Date;
+  readonly sleep?: Sleep;
+}
+
+/** The Gatekeeper of the configured target repository and SonarQube project. */
+export function createGatekeeper(setup: GatekeeperSetup): CrewGatekeeper {
+  const { config, secrets } = setup;
+  const shared = {
+    ...(setup.fetch ? { fetch: setup.fetch } : {}),
+    ...(setup.sleep ? { sleep: setup.sleep } : {}),
+  };
+  return new CrewGatekeeper({
+    github: new GitHubClient({ repo: config.target.repo, token: secrets.githubToken, ...shared }),
+    sonar: new SonarClient({ sonar: config.sonar, token: secrets.sonarqubeToken, ...shared }),
+    run: setup.run,
+    token: secrets.githubToken,
+    remote: `https://github.com/${config.target.repo}.git`,
+    gateTimeoutMs: config.limits.gateTimeoutMinutes * 60_000,
+    gatePollMs: config.limits.gatePollSeconds * 1000,
+    ...(setup.reviewer ? { reviewer: setup.reviewer } : {}),
+    ...(setup.now ? { now: setup.now } : {}),
+    ...(setup.sleep ? { sleep: setup.sleep } : {}),
+  });
+}
