@@ -162,7 +162,7 @@ test("reports every problem at once", () => {
     "limits.reviseRounds must be a positive integer",
     "limits.gatePollSeconds must be a positive integer",
     "limits.maxSupersteps must be a positive integer",
-    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, dependencies',
+    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies',
   ]);
 });
 

@@ -30,7 +30,8 @@ Each source yields items `{ id, source, title, detail, priority }` with a stable
 3. GitHub Actions workflows whose latest run on the default branch failed, with the failing jobs. The id is the workflow and the head commit.
 4. Files with low test coverage, from `coverage/lcov.info`.
 5. `TODO` and `FIXME` comments.
-6. Outdated dependencies (`npm outdated --json`), patch and minor only.
+6. Tests marked skip or todo (`test.skip`, `it.skip`, `test.todo`, and `test` or `it` with `{ skip: true }`) in the test files (`*.test.*` and `*.spec.*`), one item per file that lists the test names. `node_modules` and the crew's worktrees directory are not scanned. The id is the file's path.
+7. Outdated dependencies (`npm outdated --json`), patch and minor only.
 
 Sources are pluggable: one file per source under `src/scout/`, a common interface, each unit-tested with a fake.
 

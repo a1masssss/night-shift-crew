@@ -1,0 +1,11 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sort } from "./list.ts";
+
+test("sorts numbers", () => {
+  assert.deepEqual(sort([2, 1]), [1, 2]);
+});
+
+test("keeps one number", { timeout: 1000 }, () => {
+  assert.deepEqual(sort([1]), [1]);
+});

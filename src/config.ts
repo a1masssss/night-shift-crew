@@ -4,6 +4,9 @@ import { closestKey } from "./suggest.ts";
 
 export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
 
+/** The crew's state directory, git-ignored, in the directory the supervisor runs in. */
+export const STATE_DIR = ".nightshift";
+
 /** Omega's own default Anthropic model string in 1.9.0 (`OMEGA_DEFAULT_BUILDER_MODEL`). */
 export const DEFAULT_OMEGA_MODEL = "anthropic:claude-sonnet-5-5";
 
@@ -14,6 +17,7 @@ export const SOURCE_NAMES = [
   "github-ci",
   "coverage",
   "todo",
+  "skipped-tests",
   "dependencies",
 ] as const;
 

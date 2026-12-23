@@ -21,7 +21,7 @@ Nothing merges until SonarQube passes it.
 | Gatekeeper | Omega tools plus agent | Runs the local checks, opens the pull request, waits for the SonarQube gate, merges or sends the findings back. |
 | Reporter | Omega agent | Writes the morning report. |
 
-The Scout reads six sources, each with a stable item id so nothing is queued twice: open SonarQube issues and security hotspots, GitHub issues labelled `night-shift`, GitHub Actions workflows whose latest run on the default branch failed, files with low test coverage (`coverage/lcov.info`), `TODO` and `FIXME` comments, and outdated dependencies (patch and minor only). To file a task for the crew, open an issue with the form in `.github/ISSUE_TEMPLATE/night-shift-task.yml`: it asks for what to change, the acceptance criteria and what is out of scope, and applies the `night-shift` label.
+The Scout reads seven sources, each with a stable item id so nothing is queued twice: open SonarQube issues and security hotspots, GitHub issues labelled `night-shift`, GitHub Actions workflows whose latest run on the default branch failed, files with low test coverage (`coverage/lcov.info`), `TODO` and `FIXME` comments, test files with tests marked skip or todo, and outdated dependencies (patch and minor only). To file a task for the crew, open an issue with the form in `.github/ISSUE_TEMPLATE/night-shift-task.yml`: it asks for what to change, the acceptance criteria and what is out of scope, and applies the `night-shift` label.
 
 [docs/ADDING_A_SOURCE.md](docs/ADDING_A_SOURCE.md) explains how to write, register and test a new source.
 
@@ -143,7 +143,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. |
-| `sources` | all | Any of `sonar`, `github-issues`, `github-ci`, `coverage`, `todo`, `dependencies`. |
+| `sources` | all | Any of `sonar`, `github-issues`, `github-ci`, `coverage`, `todo`, `skipped-tests`, `dependencies`. |
 | `sourceWeights` | none | Optional. A number for each source, added to the priority of its items before the backlog is ordered. |
 
 The Scout gives every item a priority and takes the lowest number first; items of one priority stay in the order of `sources`. `sourceWeights` moves whole sources in that order: a negative weight moves a source's items earlier, a positive one later. A weight is any finite number, fractions included, and its key is one of the source names above; a source that is left out has the weight 0, and anything else is rejected when the configuration is loaded. Here GitHub issues, of priority 1, run before everything else, and `TODO` comments (priority 4) and `FIXME` comments (priority 3) run after the outdated dependencies (priority 4):

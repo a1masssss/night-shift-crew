@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parseConfig, SOURCE_NAMES, type SourceName } from "../../src/config.ts";
 import type { BacklogItem } from "../../src/item.ts";
@@ -13,6 +15,7 @@ import {
   sourceTool,
   sourceWeight,
 } from "../../src/scout/scout.ts";
+import type { DirEntry, RepoFiles } from "../../src/scout/skipped-tests.ts";
 import type { WorkSource } from "../../src/scout/source.ts";
 import type { RunCommand } from "../../src/worktree.ts";
 import { fakeFetch } from "../helpers.ts";
@@ -265,7 +268,39 @@ const CONFIG = parseConfig({
 
 const SECRETS = { githubToken: "github-credential", sonarqubeToken: "sonar-credential" };
 
-/** The target repository as the six sources see it: two APIs, two programs and a report. */
+const dir = (name: string): DirEntry => ({ name, isFile: () => false, isDirectory: () => true });
+const file = (name: string): DirEntry => ({ name, isFile: () => true, isDirectory: () => false });
+
+/** A test file with one todo test; kept as a fixture so this file spells out no marker. */
+const TODO_TEST = readFileSync(
+  new URL("../fixtures/skipped-tests/todo.spec.cjs.txt", import.meta.url),
+  "utf8",
+);
+
+/** The checkout's files: one test file, and a copy of it in a worktree of the crew. */
+function fakeFiles() {
+  const repo = resolve("/repo");
+  const tree: Record<string, DirEntry[]> = {
+    [repo]: [dir("test"), dir(".nightshift")],
+    [join(repo, "test")]: [file("list.test.ts")],
+    [join(repo, ".nightshift")]: [dir("worktrees")],
+    [join(repo, ".nightshift", "worktrees")]: [file("list.test.ts")],
+  };
+  const read: string[] = [];
+  const files: RepoFiles = {
+    list: async (path) => tree[path] ?? [],
+    read: async (path) => {
+      read.push(path);
+      return TODO_TEST;
+    },
+  };
+  return { files, read };
+}
+
+/**
+ * The target repository as the seven sources see it: two APIs, two programs, a report and the
+ * files of the checkout.
+ */
 function fakeTarget() {
   const { fetch, requests } = fakeFetch({
     "/api/issues/search": {
@@ -321,11 +356,17 @@ function fakeTarget() {
   };
   const readText = () =>
     ["SF:src/list.ts", "DA:1,1", "DA:2,0", "DA:3,0", "end_of_record"].join("\n");
-  return { setup: { config: CONFIG, secrets: SECRETS, run, fetch, readText }, requests, commands };
+  const { files, read } = fakeFiles();
+  return {
+    setup: { config: CONFIG, secrets: SECRETS, run, fetch, readText, files },
+    requests,
+    commands,
+    read,
+  };
 }
 
 test("the scout of a configuration scans every enabled source", async () => {
-  const { setup, requests, commands } = fakeTarget();
+  const { setup, requests, commands, read } = fakeTarget();
 
   const scout = createScout({ ...setup, sleep: async () => {} });
   const backlog = await scout.backlog();
@@ -340,10 +381,11 @@ test("the scout of a configuration scans every enabled source", async () => {
       [1, "github-ci", "Fix the failed CI run on main"],
       [3, "coverage", "Cover src/list.ts with tests (33.3% of its lines are run)"],
       [3, "todo", "FIXME in src/list.ts: off by one"],
+      [3, "skipped-tests", "Enable 1 test marked skip or todo in test/list.test.ts"],
       [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
     ],
   );
-  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 6);
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 7);
   assert.match(
     String(backlog.items.find((found) => found.id === "github-ci-5-abc123")?.detail),
     /Failed jobs: test$/,
@@ -360,6 +402,8 @@ test("the scout of a configuration scans every enabled source", async () => {
     ],
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
+  // The copy in the crew's worktrees directory is not read.
+  assert.deepEqual(read, [join(resolve("/repo"), "test", "list.test.ts")]);
 });
 
 test("the scout of a configuration orders the backlog by its source weights", async () => {
@@ -382,6 +426,7 @@ test("the scout of a configuration orders the backlog by its source weights", as
       [1.5, "sonar"],
       [3, "coverage"],
       [3, "todo"],
+      [3, "skipped-tests"],
     ],
   );
 });

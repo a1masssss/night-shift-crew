@@ -1,7 +1,13 @@
 import { join, resolve } from "node:path";
 import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
 import { CheckpointStore } from "./checkpoint.ts";
-import type { Env, EnvSettings, NightshiftConfig, Secrets } from "./config.ts";
+import {
+  type Env,
+  type EnvSettings,
+  type NightshiftConfig,
+  type Secrets,
+  STATE_DIR,
+} from "./config.ts";
 import {
   createGatekeeper,
   DEFAULT_BASE_BRANCH,
@@ -33,8 +39,7 @@ import {
   worktreesDirOf,
 } from "./worktree.ts";
 
-/** The crew's state directory, git-ignored, in the directory the supervisor runs in. */
-export const STATE_DIR = ".nightshift";
+export { STATE_DIR };
 
 /** The directory of the run logs, committed to the crew's repository. */
 export const RUNS_DIR = "runs";

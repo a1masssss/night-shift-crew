@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { describe, it, test } from "node:test";
+import { latest, sort } from "./list.ts";
+
+const CASES = ["empty", "single"];
+
+test("sorts numbers", () => {
+  assert.deepEqual(sort([2, 1]), [1, 2]);
+});
+
+test.skip("sorts an empty list", () => {
+  assert.deepEqual(sort([]), []);
+});
+
+describe("strings", () => {
+  it.skip('keeps "equal" strings in order', () => {});
+
+  it(
+    "sorts by locale",
+    { skip: true, timeout: 1000 },
+    () => {
+      assert.deepEqual(sort(["b", "a"]), ["a", "b"]);
+    },
+  );
+
+  it("sorts upper case first", { skip: "waits for the locale" }, () => {});
+});
+
+test.todo(`handles duplicates`);
+
+for (const name of CASES) {
+  test.skip(`sorts the ${name} list`, () => {});
+  test(name, { skip: true }, () => {});
+}
+
+test.skip("sorts " + CASES[0], () => {});
+
+test("reads its options, (brackets) and all", { timeout: 5, skip: true });
+
+test.skip('it\'s sorted',
+  () => {});
+
+// What is none of the four markers.
+describe.skip("a whole suite", () => {});
+xit("an x test", () => {});
+it.todo("a todo of it");
+test("a subtest", async (t) => {
+  await t.test("inside", { skip: true }, () => {});
+  t.skip("at run time");
+});
+test("no skip", { skip: false, noskip: true }, () => {});
+test("latest", () => {
+  const options = { skip: true };
+  latest(options);
+});
