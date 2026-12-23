@@ -12,6 +12,7 @@ import {
   statePaths,
 } from "../src/crew.ts";
 import { gitCredentialArgs } from "../src/gatekeeper.ts";
+import { givenUpComment } from "../src/issue-comment.ts";
 import { CrewMemory } from "../src/memory.ts";
 import { REPORT_LABEL } from "../src/reporter.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
@@ -274,6 +275,47 @@ test("a crew gives an item up once its time in the run log is past limits.itemMi
   assert.equal(result.entry?.reason, "time budget exceeded");
   // Neither the Planner nor Tirion was asked.
   assert.deepEqual(world.started(), []);
+});
+
+test("a crew comments on the GitHub issue of an item left for a human, with its token", async (t) => {
+  const dir = tempDir(t);
+  const world = new FakeWorld(dir);
+  const comments = "https://api.github.com/repos/acme/app/issues/42/comments";
+  const { fetch, requests } = fakeFetch({
+    [`GET ${comments}`]: { json: [] },
+    [`POST ${comments}`]: { status: 201, json: { id: 1 } },
+  });
+  const events: RunEvent[] = [];
+  const crew = createCrew({
+    config: configFor(join(dir, "repo")),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    log: (event) => void events.push(event),
+    providers: [world.model],
+    coder: world.coder,
+    fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+  });
+  t.after(() => crew.dispose());
+  const end = { reason: "time budget exceeded", reviseRounds: 0 };
+
+  await crew.issueComment({ ...ITEM, id: "github-issue-42", source: "github-issues" }, end);
+  // An item of another source has no issue.
+  await crew.issueComment(ITEM, end);
+
+  assert.deepEqual(
+    requests.map((request) => `${request.method} ${request.url}`),
+    [`GET ${comments}?per_page=100&page=1`, `POST ${comments}`],
+  );
+  assert.equal(requests[1]?.headers.Authorization, "Bearer github-credential");
+  assert.deepEqual(requests[1]?.body, { body: givenUpComment(end) });
+  assert.deepEqual(events, []);
 });
 
 test("what the cleanup of a finished item cannot remove is in the run log", async (t) => {

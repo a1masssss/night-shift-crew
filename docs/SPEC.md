@@ -131,6 +131,8 @@ When `NOTIFY_WEBHOOK_URL` is set, the supervisor posts a short message to that S
 
 Each message is one POST with a 5-second time limit, sent once and never retried. A post that throws, runs out of time or is not answered with a 2xx is logged as `notify.failed`, with the kind of the message (`start`, `given-up` or `end`) and the error or the status, and changes nothing for the run or its exit code. The URL is a secret: it is never written to the log, and where an error names it the log has `[webhook]` in its place. With the variable unset or blank nothing is posted and nothing is logged.
 
+An item of the `github-issues` source that reaches the ledger as `needs-human` also gets one comment on its issue (`src/issue-comment.ts`), with or without a webhook. The supervisor writes it after the webhook message, when the workflow has closed the pull request. The comment has the hidden marker `<!-- nightshift:given-up -->` on its first line, then the reason, the revise rounds used, the URL of the closed pull request and the last check or gate findings, all as the ledger entry holds them (`reason`, `reviseRounds`, `pr`, `lastError`). An item that never had a pull request gets the line `No pull request was opened.` in place of the URL. The findings are in a fenced code block whose fence is longer than any run of backticks in them, so nothing in them pings a user or is rendered. Findings of more than 1500 characters (one character being one string unit) are cut to their first 1500 and followed by the line `Findings truncated: the first 1500 of <N> characters are shown.`, `<N>` being their length; shorter ones go in whole, and an item without findings gets the line `No check or gate findings were recorded.` and no block. Before it writes, the supervisor reads the comments of the issue, 100 a page until a page is not full (30 pages at most): when one of them has the marker nothing is written and nothing is edited, so a restart adds no second comment and an issue has one such comment over all nights. Nothing else of the issue is changed, an item of any other source causes no call, and the comment has no setting of its own: it uses `GITHUB_TOKEN` and `target.repo`. The list and the post are sent through the GitHub client like every other call, the post once and never again. A call that throws, runs out of time or is not answered with a 2xx is logged as `notify.failed` with the kind `issue-comment` and an error that names the issue and the item, and changes nothing for the item, the run or its exit code; when the comments cannot be read nothing is posted, since a missing comment is better than a second one.
+
 ## Memory
 
 The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.
@@ -208,6 +210,7 @@ src/
   runlog.ts            JSONL run log and heartbeat
   runlog-schema.ts     the events of the run log and the check of one line
   notify.ts            the messages posted to the notification webhook
+  issue-comment.ts     the comment on the GitHub issue of an item left for a human
   roles/               planner, gatekeeper, reporter agent specs
   scout/               one file per work source
   tirion.ts            Tirion subagent profile and result parsing

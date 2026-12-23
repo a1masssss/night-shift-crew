@@ -1362,6 +1362,69 @@ test("a notifier that always fails changes nothing for the run", async (t) => {
   assert.equal(down.events().at(-1), "run.finished");
 });
 
+test("the issue of an item left for a human is commented on after the message, with what the ledger holds", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const commented: unknown[][] = [];
+  const givenUp = {
+    outcome: "needs-human",
+    reason: "Not green after 3 revise rounds: the quality gate did not pass",
+    pr: "https://github.com/acme/app/pull/7",
+    reviseRounds: 3,
+    lastError: "finding 3",
+  } as const;
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: {
+      notifier,
+      // The messages told so far say where in the run the comment is asked for.
+      issueComment: async (work, end) => void commented.push([work, told.length, end]),
+      runItem: async (work) => ({
+        status: "finished",
+        resumed: false,
+        entry: fixture.ledger.record(
+          work.id === "a" ? { item: "a", ...givenUp } : { item: work.id, outcome: "merged" },
+        ),
+      }),
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 2 });
+  // Once, for the item that was given up alone, after its start and given-up messages.
+  assert.deepEqual(commented, [[A, 2, fixture.ledger.get("a")]]);
+  assert.deepEqual(fixture.ledger.get("a"), {
+    ts: "2026-12-22T20:00:00.000Z",
+    item: "a",
+    ...givenUp,
+  });
+});
+
+test("a comment on the issue that throws changes nothing for the run", async (t) => {
+  const quiet = setup(t, MIXED_NIGHT);
+  const expected = await quiet.supervisor.run();
+  const outcomes = (ledger: Ledger) => ledger.entries().map((entry) => entry.outcome);
+  const asked: string[] = [];
+
+  // One that throws, which the real one never does.
+  const thrown = setup(t, {
+    ...MIXED_NIGHT,
+    options: {
+      issueComment: (work) => {
+        asked.push(work.id);
+        return Promise.reject(new Error("GitHub is down"));
+      },
+    },
+  });
+
+  assert.deepEqual(await thrown.supervisor.run(), expected);
+  // The item that was merged and the one that threw have no comment asked for.
+  assert.deepEqual(asked, ["a"]);
+  assert.deepEqual(outcomes(thrown.ledger), outcomes(quiet.ledger));
+  assert.deepEqual(thrown.events(), quiet.events());
+  assert.deepEqual(thrown.calls, quiet.calls);
+});
+
 test("a run without a publisher or a Reporter still finishes", async (t) => {
   const dir = tempDir(t);
   const now = () => new Date(START);

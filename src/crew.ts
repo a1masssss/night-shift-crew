@@ -13,6 +13,7 @@ import {
 } from "./gatekeeper.ts";
 import { GitHubClient } from "./github.ts";
 import type { Fetch, Sleep } from "./http.ts";
+import { commentOnGivenUpIssue, type GivenUpCommenter } from "./issue-comment.ts";
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
 import type { PublishFile } from "./publish.ts";
@@ -128,6 +129,8 @@ export interface Crew {
   readonly runItem: RunItem;
   /** Reads the quality as a shift starts and writes its morning report. */
   readonly reporter: Pick<Reporter, "baseline" | "write">;
+  /** Comments on the GitHub issue of an item that was left for a human, once and no more. */
+  readonly issueComment: GivenUpCommenter;
   /** Releases what the crew holds, such as the subagent supervisor. */
   dispose(): void;
 }
@@ -167,9 +170,20 @@ function http(setup: CrewSetup) {
   };
 }
 
+/** The GitHub REST API of the target repository, with the crew's token. */
+function githubClient(setup: CrewSetup): GitHubClient {
+  const { config, secrets } = setup;
+  return new GitHubClient({
+    repo: config.target.repo,
+    token: secrets.githubToken,
+    ...http(setup),
+  });
+}
+
 interface ReporterParts {
   /** Root of Tirion's evidence. */
   readonly tirionDir: string;
+  readonly github: GitHubClient;
   readonly ledger: Ledger;
   readonly scout: BacklogSource;
   readonly providers: readonly ModelProvider[];
@@ -181,11 +195,7 @@ interface ReporterParts {
  */
 function crewReporter(setup: CrewSetup, parts: ReporterParts): Reporter {
   const { config, secrets, settings } = setup;
-  const github = new GitHubClient({
-    repo: config.target.repo,
-    token: secrets.githubToken,
-    ...http(setup),
-  });
+  const { github } = parts;
   return new Reporter({
     dir: setup.reportsDir,
     runsDir: setup.runsDir,
@@ -286,12 +296,14 @@ export function createCrew(setup: CrewSetup): Crew {
     });
   };
   const scout = createScout({ config, secrets, run, ...http(setup) });
+  const github = githubClient(setup);
   return {
     scout,
     ledger,
     checkpoints,
     runItem,
-    reporter: crewReporter(setup, { tirionDir: paths.tirion, ledger, scout, providers }),
+    reporter: crewReporter(setup, { tirionDir: paths.tirion, github, ledger, scout, providers }),
+    issueComment: (item, end) => commentOnGivenUpIssue({ github, item, end, log: setup.log }),
     dispose: tirion.dispose,
   };
 }
