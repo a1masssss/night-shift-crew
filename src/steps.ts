@@ -92,6 +92,11 @@ export interface TaskDeps {
    * prompt carries the findings as `revise` handed them over.
    */
   readonly findings?: FindingsCap;
+  /**
+   * Root of Tirion's evidence, `.nightshift/tirion` in production: the Planner's brief is kept in
+   * the item's directory under it (`saveBrief`). Without one no brief is written to disk.
+   */
+  readonly evidenceDir?: string;
   /** Keeps what an item taught the crew, for the briefs of later nights (`CrewMemory.learn`). */
   readonly remember?: (learned: Learned) => Promise<void>;
   /** Keeps the repo conventions a merged item followed, for later briefs (`recordConventions`). */

@@ -42,7 +42,7 @@ Sources are pluggable: one file per source under `src/scout/`, a common interfac
 
 One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunner`):
 
-1. `plan`: Planner writes the brief. Its prompt is the item and, when the ledger has any, the titles and the changed files of up to three merged items whose titles share a word with the item's. A word is a run of letters and digits of four characters or more, compared in lower case. The items with the most shared words come first, and of two with as many the one merged last. The item's own entry and an entry without changed files are left out, and every file of an entry is listed.
+1. `plan`: Planner writes the brief. Its prompt is the item and, when the ledger has any, the titles and the changed files of up to three merged items whose titles share a word with the item's. A word is a run of letters and digits of four characters or more, compared in lower case. The items with the most shared words come first, and of two with as many the one merged last. The item's own entry and an entry without changed files are left out, and every file of an entry is listed. The brief is saved as the Planner returned it, UTF-8 with nothing added, to `.nightshift/tirion/<item-id>/brief.md`; a brief written in revise round `<n>` goes to `brief-round-<n>.md` beside it. The Planner writes one brief per item, before the first round, so `brief.md` is the file a run leaves today. The file is replaced in one step: a `plan` repeated after a restart writes it again and does not fail on the one that is there. A brief that cannot be written changes nothing for the item.
 2. `code`: Tirion implements it in a git worktree on branch `night/<item-id>`.
 3. `verify`: run `npm run check` in the worktree. On failure go back to `code` with the output.
 4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch. The PR carries one summary comment: the backlog item (source, id, title), how many revise rounds have run, and the Planner's acceptance criteria as an unchecked checklist. It is written when the PR opens and the same comment is updated on every later pass; it is found by the hidden marker `<!-- nightshift:pr-summary -->` among the PR's comments, so a restart does not add a second one. A comment that cannot be written is logged as `pr.summary.failed` and changes nothing for the item.
@@ -81,7 +81,7 @@ State lives in `.nightshift/` (git-ignored).
 - Subagent `timeoutMs` is set explicitly (default 30 minutes); Omega's default of 2 minutes is too short.
 - The model credential is passed to the child explicitly (`secretEnv`), since Omega strips the environment.
 - Exit code 75 (provider connection lost) is retried up to 3 times with backoff. Any other non-zero exit is a failed attempt and counts against the revise limit.
-- Each run's result file and session export are kept under `.nightshift/tirion/<item-id>/` as evidence, beside the full findings of a revise round that were too long for its prompt (`round-<round>-findings.txt`).
+- Each run's result file and session export are kept under `.nightshift/tirion/<item-id>/` as evidence, beside the Planner's brief (`brief.md`) and the full findings of a revise round that were too long for its prompt (`round-<round>-findings.txt`).
 
 ## Run log
 
@@ -91,7 +91,7 @@ State lives in `.nightshift/` (git-ignored).
 
 Events include `run.started`, `run.resumed`, `heartbeat` (every 60 seconds), `item.started`, `step.started`, `step.finished`, `tirion.started`, `tirion.finished`, `pr.opened`, `gate.passed`, `gate.failed`, `pr.merged`, `item.finished`, `human.input.requested`, `run.finished`.
 
-A `step.finished` carries the step, its status and `durationMs`, the time the step ran. The time budget of an item is measured on these durations.
+A `step.finished` carries the step, its status and `durationMs`, the time the step ran. The time budget of an item is measured on these durations. The `step.finished` of the `plan` step also carries `brief`, the first 500 characters of the brief (one character being one string unit), and, when the brief's file could not be written, `briefError` with the reason. Both are optional in the schema: the other steps and the lines of an older log have neither.
 
 The log is the proof of an unattended run: heartbeats show the process was alive, `run.resumed` marks every restart, and there are no `human.input` answers. The supervisor commits and pushes the log file at the end of the run and every 30 minutes during it.
 

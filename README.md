@@ -338,7 +338,7 @@ Every key is always present, in the order above, and the same facts give the sam
   supervisor.lock       the pid and the start time of the running supervisor; gone after a clean exit
   ledger.jsonl          one line per finished item
   checkpoints/          the latest workflow checkpoint of each item in flight
-  tirion/<item-id>/     the result file and session export of each Tirion run
+  tirion/<item-id>/     the Planner's brief (brief.md), and the result file and session export of each Tirion run
   memory/               the lessons the crew keeps across nights
   worktrees/            one git worktree per item in flight, inside the target checkout
 ```

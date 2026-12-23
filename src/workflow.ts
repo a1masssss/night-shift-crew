@@ -19,8 +19,10 @@ import {
   workflowEdge,
   workflowLoopEdge,
 } from "@future-agi/omega-core";
+import { type BriefDetail, recordBrief } from "./brief-store.ts";
 import type { CheckpointStore, StoredCheckpoint } from "./checkpoint.ts";
 import { type BacklogItem, itemToJson } from "./item.ts";
+import { isRecord } from "./jsonl.ts";
 import type { LedgerEntry } from "./ledger.ts";
 import { PLANNER_INPUT_TEMPLATE, plannerInput } from "./roles/planner.ts";
 import type { Role } from "./runlog.ts";
@@ -185,7 +187,31 @@ export function stepDuration(step: AgentWorkflowStepResult | undefined): { durat
   return Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {};
 }
 
-/** Writes the workflow's step events to the run log as `step.started` and `step.finished`. */
+/** The text the Planner answered a finished `plan` step with; undefined for any other step. */
+function plannedBrief(step: AgentWorkflowStepResult | undefined): string | undefined {
+  if (step?.nodeId !== "plan" || !isRecord(step.output)) return undefined;
+  const { content } = step.output;
+  return typeof content === "string" ? content : undefined;
+}
+
+/**
+ * Keeps the brief of a finished `plan` step with the item's evidence and returns what its
+ * `step.finished` says of it; nothing for another step, or a `plan` that ended without a brief.
+ * The Planner writes one brief per item, before the first round, so the round is 0.
+ */
+function briefOf(
+  deps: TaskDeps,
+  item: string,
+  step: AgentWorkflowStepResult | undefined,
+): BriefDetail | undefined {
+  const text = plannedBrief(step);
+  return text === undefined ? undefined : recordBrief(deps.evidenceDir, { item, round: 0, text });
+}
+
+/**
+ * Writes the workflow's step events to the run log as `step.started` and `step.finished`. On the
+ * way the brief of the `plan` step is kept as a file, and its start goes on the line.
+ */
 function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandler {
   return (event: AgentWorkflowStreamEvent) => {
     const step = event.nodeId;
@@ -195,7 +221,8 @@ function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandl
       deps.log("step.started", { ...fields, detail: { step } });
     } else if (event.kind === "workflow.step.finished" || event.kind === "workflow.step.failed") {
       const status = event.step?.status ?? "failed";
-      const detail = { step, status, ...stepDuration(event.step) };
+      const brief = briefOf(deps, item, event.step);
+      const detail = { step, status, ...stepDuration(event.step), ...brief };
       deps.log("step.finished", { ...fields, detail });
     }
   };
