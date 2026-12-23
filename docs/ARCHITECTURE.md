@@ -85,9 +85,21 @@ sequenceDiagram
 Three fallback edges lead to `revise`: from `code` when `ok` is not true, from `verify` when `passed` is not true, and from `gate` when `green` is not true. `reviseStep` adds one to the round of its previous output and names the cause (`tirion`, `check` or `gate`) with that step's feedback.
 
 - **Round at most `deps.reviseRounds`** (`limits.reviseRounds`, 3 in `DEFAULT_LIMITS` of `src/config.ts`): it returns `exhausted: false`, and the loop edge `workflowLoopEdge("revise", "code", ...)` sends the item back to `code` with the feedback. `codeStep` continues the Tirion session of the last finished run (`sessionId`, passed as `resume`).
-- **Round above the limit**: it calls `deps.gatekeeper.giveUp`, which closes the pull request when there is one and labels the item `needs-human`, and returns `exhausted: true` with the reason `Not green after <n> revise rounds: <cause>`. The edge to `record` has that condition, and `recordStep` writes the outcome `needs-human` with the reason, the last feedback as `lastError` and `reviseRounds` capped at the limit.
+- **Round above the limit**: it calls `giveUp`, which calls `deps.gatekeeper.giveUp` to close the pull request when there is one and label the item `needs-human`, and returns `exhausted: true` with the reason `Not green after <n> revise rounds: <cause>`. The edge to `record` has that condition, and `recordStep` writes the outcome `needs-human` with the reason, the last feedback as `lastError` and `reviseRounds` capped at the limit.
 
 The loop ends one of two ways: `gate` returns `green: true` and the item goes to `merge`, or `revise` returns `exhausted: true`. With the default limit `code` runs at most four times. The loop edge also carries `until: exhausted` and `maxPasses: deps.reviseRounds + 1`.
+
+### The time budget
+
+An item has `limits.itemMinutes` of work (90 in `DEFAULT_LIMITS`). `stepLogger` in `src/workflow.ts` writes each `step.finished` with `durationMs`, the time between the start and the end Omega recorded for the step (`stepDuration`). `activeMinutes` in `src/duration.ts` sums those durations for one item. It never reads the time between two lines, so the time between steps and the time the process was down count for nothing, and a step that was started and never finished, or a line without a duration, counts as zero.
+
+`overBudget` in `src/steps.ts` reads the run log anew and is true when that sum is greater than the budget. It is asked in four places, each before work starts:
+
+- **`runTask`, before `plan`**, for an item without a checkpoint: `leaveOutOfTime` gives the item up and writes its ledger entry, and no step runs.
+- **`codeStep` and `gateStep`**: the step returns `ok: false` or `green: false` without calling Tirion or the Gatekeeper, and the fallback edge takes the item to `revise`.
+- **`reviseStep`**: it calls the same `giveUp` as after the last round, with the reason `time budget exceeded`, and returns `exhausted: true`. It counts no new round and names no cause, so `recordStep` keeps no lesson for the item.
+
+A step that is running is never stopped, and `verify`, `open_pr` and `merge` are not checked: an item can pass its budget by the step in flight and the short steps up to the next check, and a pull request whose gate is green is still merged.
 
 ### Where checkpoints are written
 
@@ -97,7 +109,7 @@ One place writes checkpoints. `openSession` in `src/workflow.ts` passes `options
 
 ### Where the ledger is written
 
-`recordStep` appends the entry of every item that reaches `record`: `merged`, `needs-human`, or `failed` when `merge` did not merge. Two paths that the diagram leaves out write a `failed` entry without `record`: `recordFailure` in `runTask`, when a step threw or the run hit a limit such as `maxSupersteps`, and `#crashed` in the supervisor, when `runItem` itself threw. `Ledger.record` writes nothing for an item that already has an entry.
+`recordStep` appends the entry of every item that reaches `record`: `merged`, `needs-human`, or `failed` when `merge` did not merge. Two paths that the diagram leaves out write a `failed` entry without `record`: `recordFailure` in `runTask`, when a step threw or the run hit a limit such as `maxSupersteps`, and `#crashed` in the supervisor, when `runItem` itself threw. `leaveOutOfTime` writes a `needs-human` entry for an item whose time is up before `plan`. `Ledger.record` writes nothing for an item that already has an entry.
 
 A third path writes no entry: when the supervisor's drain signal fires (the end time or a stop request), the step in flight finishes, its checkpoint stays, `runTask` returns `interrupted` and the next start resumes the item.
 

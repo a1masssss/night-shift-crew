@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { activeMinutes } from "../src/duration.ts";
 import { Ledger } from "../src/ledger.ts";
 import { CrewMemory } from "../src/memory.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
-import { runTask, STEP_ROLES, TASK_STEPS } from "../src/workflow.ts";
+import { runTask, STEP_ROLES, stepDuration, TASK_STEPS } from "../src/workflow.ts";
 import type { Workspace } from "../src/worktree.ts";
-import { ITEM, type TaskFixture, taskFixture, type WorldScript } from "./fakes.ts";
+import { ITEM, logWorked, type TaskFixture, taskFixture, type WorldScript } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
 
 test("a green item goes from plan to merge and into the ledger", async (t) => {
@@ -421,6 +422,209 @@ test("what a red gate taught is recalled by the planner on a later item", async 
   assert.equal(second.world.startsOf("plan").length, 1);
   // An item that passed at once leaves no lesson.
   assert.equal((await memory.lessons()).length, 1);
+});
+
+test("every finished step is logged with the time it took", async (t) => {
+  const { runLog, options } = taskFixture(tempDir(t));
+
+  await runTask(options);
+
+  const finished = runLog.entries().filter((entry) => entry.event === "step.finished");
+  assert.equal(finished.length, 7);
+  for (const entry of finished) {
+    const ms = entry.detail?.durationMs;
+    assert.ok(typeof ms === "number" && ms >= 0, `${entry.detail?.step}: ${ms}`);
+  }
+});
+
+test("the time of a step is the time between the start and the end Omega recorded", () => {
+  const step = {
+    nodeId: "code",
+    kind: "tool",
+    status: "succeeded",
+    superstep: 2,
+    input: null,
+  } as const;
+  const startedAt = "2026-12-22T20:10:00.000Z";
+
+  assert.deepEqual(stepDuration({ ...step, startedAt, endedAt: "2026-12-22T20:24:00.250Z" }), {
+    durationMs: 14 * 60_000 + 250,
+  });
+  assert.deepEqual(stepDuration({ ...step, startedAt, endedAt: startedAt }), { durationMs: 0 });
+  // No step on the event, a time that cannot be read, an end before the start: no duration.
+  assert.deepEqual(stepDuration(undefined), {});
+  assert.deepEqual(stepDuration({ ...step, startedAt, endedAt: "" }), {});
+  assert.deepEqual(stepDuration({ ...step, startedAt: "soon", endedAt: startedAt }), {});
+  assert.deepEqual(stepDuration({ ...step, startedAt, endedAt: "2026-12-22T20:09:00.000Z" }), {});
+});
+
+/** A fixture in which the step named `during` takes `minutes`, as its line in the run log says. */
+function slowStep(dir: string, during: string, minutes: number, script: WorldScript = {}) {
+  const fixture: TaskFixture = taskFixture(dir, {
+    script,
+    hook: (step, phase) => {
+      if (step === during && phase === "effect") logWorked(fixture.runLog, minutes);
+    },
+  });
+  return fixture;
+}
+
+const OUT_OF_TIME = { step: "give_up", phase: "start", reason: "time budget exceeded" };
+
+test("an item whose time is up at a red gate is given up instead of revised", async (t) => {
+  const { world, ledger, checkpoints, options } = slowStep(tempDir(t), "gate", 91, {
+    gate: [false],
+  });
+
+  const result = await runTask(options);
+
+  // No second round: the give-up of the last revise round, once, with the time as the reason.
+  assert.deepEqual(world.started(), ["plan", "code", "verify", "open_pr", "gate", "give_up"]);
+  assert.deepEqual(world.startsOf("give_up"), [{ ...OUT_OF_TIME, pr: 1 }]);
+  assert.deepEqual(world.state().prs["night/todo-1"], { number: 1, open: false, merged: false });
+  assert.deepEqual(world.state().needsHuman, ["todo-1"]);
+  assert.deepEqual(world.state().released, ["todo-1"]);
+  assert.equal(result.status, "finished");
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.equal(result.entry?.reason, "time budget exceeded");
+  assert.equal(result.entry?.lastError, "finding 1");
+  assert.equal(result.entry?.reviseRounds, 0);
+  assert.equal(result.entry?.pr, "https://github.example/pull/1");
+  assert.equal(ledger.entries().length, 1);
+  assert.deepEqual(checkpoints.items(), []);
+});
+
+test("an item under its budget is revised as before", async (t) => {
+  const { world, ledger, options } = slowStep(tempDir(t), "gate", 89, { gate: [false] });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started().slice(4), [
+    "gate",
+    "code",
+    "verify",
+    "open_pr",
+    "gate",
+    "merge",
+  ]);
+  assert.deepEqual(world.startsOf("give_up"), []);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("the gate is not waited for once the time of the item is up", async (t) => {
+  const { world, runLog, options } = slowStep(tempDir(t), "code", 91);
+
+  const result = await runTask(options);
+
+  // The step that was running finished, and so did the short ones before the gate.
+  assert.deepEqual(world.started(), ["plan", "code", "verify", "open_pr", "give_up"]);
+  assert.deepEqual(world.startsOf("give_up"), [{ ...OUT_OF_TIME, pr: 1 }]);
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.equal(result.entry?.reason, "time budget exceeded");
+  assert.equal(result.entry?.summary, "Implemented in round-0.");
+  assert.equal(world.state().prs["night/todo-1"]?.open, false);
+  const events = runLog.entries().map((entry) => entry.event);
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("gate.")),
+    [],
+  );
+});
+
+test("Tirion is not started once the time of the item is up", async (t) => {
+  const { world, options } = slowStep(tempDir(t), "plan", 91);
+
+  const result = await runTask(options);
+
+  assert.deepEqual(world.started(), ["plan", "give_up"]);
+  assert.deepEqual(world.startsOf("give_up"), [{ ...OUT_OF_TIME, pr: null }]);
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.equal(result.entry?.reason, "time budget exceeded");
+  assert.equal(result.entry?.reviseRounds, 0);
+});
+
+test("a fresh process over a log that is past the budget gives the item up without a step", async (t) => {
+  const dir = tempDir(t);
+  const before = taskFixture(dir);
+  logWorked(before.runLog, 50);
+  logWorked(before.runLog, 41);
+  before.runLog.append("run.resumed", { role: "supervisor", detail: { endAt: "07:00" } });
+
+  // Nothing of the process before but its log.
+  const { world, ledger, checkpoints, runLog, options } = taskFixture(dir);
+  const result = await runTask(options);
+
+  assert.deepEqual(world.started(), ["give_up"]);
+  assert.deepEqual(world.startsOf("give_up"), [{ ...OUT_OF_TIME, pr: null }]);
+  assert.deepEqual(result, { status: "finished", resumed: false, entry: ledger.get("todo-1") });
+  assert.deepEqual(ledger.entries(), [
+    {
+      ts: "2026-12-22T20:00:00.000Z",
+      item: "todo-1",
+      outcome: "needs-human",
+      source: "todo",
+      title: "Handle the empty list",
+      reason: "time budget exceeded",
+      reviseRounds: 0,
+    },
+  ]);
+  assert.deepEqual(world.state().needsHuman, ["todo-1"]);
+  assert.deepEqual(world.state().released, ["todo-1"]);
+  assert.deepEqual(checkpoints.items(), []);
+  assert.deepEqual(
+    runLog
+      .entries()
+      .slice(3)
+      .map((entry) => [entry.event, entry.detail?.outcome]),
+    [
+      ["item.started", undefined],
+      ["item.finished", "needs-human"],
+    ],
+  );
+});
+
+test("the time an item took is the same after a restart, and the budget is the configured one", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, { hook: () => drain.abort() });
+  // Stopped after `plan`, with 2 minutes of work in the log.
+  await runTask({ ...first.options, drain: drain.signal });
+  logWorked(first.runLog, 2);
+  const spent = activeMinutes(first.runLog.entries(), "todo-1");
+  assert.deepEqual(first.checkpoints.load("todo-1")?.checkpoint.nextNodeIds, ["code"]);
+
+  // The process is down for a night: the log of the next one starts hours later.
+  const late = () => new Date("2026-12-23T06:00:00.000Z");
+  const second = taskFixture(dir, { itemMinutes: 1 });
+  second.runLog.append("run.resumed", {
+    role: "supervisor",
+    detail: { endAt: late().toISOString() },
+  });
+
+  assert.ok(spent >= 2 && spent < 2.1);
+  assert.equal(activeMinutes(second.runLog.entries(), "todo-1"), spent);
+
+  // With a budget of 1 minute the resumed item is given up before `code`, its next step.
+  const result = await runTask(second.options);
+
+  assert.equal(result.resumed, true);
+  assert.deepEqual(second.world.started(), ["plan", "give_up"]);
+  assert.deepEqual(second.world.startsOf("give_up"), [{ ...OUT_OF_TIME, pr: null }]);
+  assert.equal(result.entry?.reason, "time budget exceeded");
+});
+
+test("with the default budget the same resumed item goes on to the merge", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, { hook: () => drain.abort() });
+  await runTask({ ...first.options, drain: drain.signal });
+  logWorked(first.runLog, 2);
+
+  const second = taskFixture(dir);
+  const result = await runTask(second.options);
+
+  assert.equal(result.entry?.outcome, "merged");
+  assert.deepEqual(second.world.startsOf("give_up"), []);
 });
 
 test("every step has a role for the run log", () => {

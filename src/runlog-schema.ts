@@ -49,7 +49,11 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
     detail: { source: "string", title: "string", resumed: "boolean" },
   },
   "step.started": { required: OF_AN_ITEM, detail: { step: "string" } },
-  "step.finished": { required: OF_AN_ITEM, detail: { step: "string", status: "string" } },
+  // The duration is what an item's time budget is measured on; a line of an older log has none.
+  "step.finished": {
+    required: OF_AN_ITEM,
+    detail: { step: "string", status: "string", durationMs: "number?" },
+  },
   "tirion.started": {
     required: OF_AN_ITEM,
     detail: { label: "string", attempt: "number", resumed: "boolean" },

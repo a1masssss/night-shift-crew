@@ -46,6 +46,8 @@ One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunn
 6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why.
 7. `record`: append the outcome to the ledger.
 
+An item also has a time budget, `limits.itemMinutes` (default 90). Its active time is the sum of the durations of its finished steps in the run log (`durationMs` of each `step.finished`), over every round. The time between steps, the time the process was down and a step that was started and never finished count for nothing, so the time is the same after a restart. Before `plan`, `code` and `gate` start, and in `revise`, an item whose active time is greater than the budget is given up the way it is after the last revise round, with the reason `time budget exceeded`. A step that is running is never stopped, so an item can pass its budget by the step in flight and the short steps up to the next check.
+
 ## Supervisor loop
 
 `src/supervisor.ts` is the long-running process:
@@ -82,6 +84,8 @@ State lives in `.nightshift/` (git-ignored).
 `{ "ts": "<ISO 8601 UTC>", "run": "<run-id>", "event": "...", "item": "...", "role": "...", "detail": {...} }`
 
 Events include `run.started`, `run.resumed`, `heartbeat` (every 60 seconds), `item.started`, `step.started`, `step.finished`, `tirion.started`, `tirion.finished`, `pr.opened`, `gate.passed`, `gate.failed`, `pr.merged`, `item.finished`, `human.input.requested`, `run.finished`.
+
+A `step.finished` carries the step, its status and `durationMs`, the time the step ran. The time budget of an item is measured on these durations.
 
 The log is the proof of an unattended run: heartbeats show the process was alive, `run.resumed` marks every restart, and there are no `human.input` answers. The supervisor commits and pushes the log file at the end of the run and every 30 minutes during it.
 

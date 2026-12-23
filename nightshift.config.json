@@ -11,6 +11,7 @@
   "endTime": "07:00",
   "limits": {
     "reviseRounds": 3,
+    "itemMinutes": 90,
     "tirionTimeoutMinutes": 30,
     "tirionRetries": 3,
     "gateTimeoutMinutes": 30,

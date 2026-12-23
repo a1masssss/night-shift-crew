@@ -218,6 +218,24 @@ test("start works until the end time, closes the run and pushes its report and i
   assert.equal(lines[3], "This run: 1 merged, 0 failed, 0 left for a human");
 });
 
+test("the crew of a shift reads the time of its items from the run log it writes", async (t) => {
+  const { context, setups, store, dir } = setup(t);
+
+  await main(["start"], context);
+
+  const run = store.load();
+  assert.ok(run);
+  const written = readRunLog(join(dir, "runs", `${run.runId}.jsonl`));
+  assert.ok(written.length > 0);
+  assert.deepEqual(setups[0]?.readLog?.(), written);
+
+  // A report asked for by hand runs no item: its crew has no run log to read.
+  await main(["report"], context);
+
+  assert.equal(setups.length, 2);
+  assert.equal(setups[1]?.readLog, undefined);
+});
+
 test("a second start during the run carries on with it", async (t) => {
   const { context, out, store, events, setTime } = setup(t);
   const first = openRun(store, "07:00", new Date(EVENING)).state;

@@ -15,7 +15,7 @@ import { gitCredentialArgs } from "../src/gatekeeper.ts";
 import { CrewMemory } from "../src/memory.ts";
 import { REPORT_LABEL } from "../src/reporter.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
-import type { RunEvent } from "../src/runlog.ts";
+import type { RunEvent, RunLogEntry } from "../src/runlog.ts";
 import type { CommandOptions } from "../src/worktree.ts";
 import { FakeWorld, ITEM } from "./fakes.ts";
 import { fakeClock, fakeFetch, tempDir } from "./helpers.ts";
@@ -219,6 +219,48 @@ test("what an item taught is kept under the state directory", async (t) => {
     String(lesson?.content),
     /was left for a human after 3 revise rounds: npm run check failed/,
   );
+});
+
+test("a crew gives an item up once its time in the run log is past limits.itemMinutes", async (t) => {
+  const dir = tempDir(t);
+  const world = new FakeWorld(dir);
+  const spent: RunLogEntry = {
+    ts: "2026-12-22T20:00:00.000Z",
+    run: "night-1",
+    event: "step.finished",
+    item: ITEM.id,
+    role: "coder",
+    detail: { step: "code", status: "succeeded", durationMs: 61_000 },
+  };
+  const crew = createCrew({
+    config: parseConfig({
+      target: { repo: "acme/app", path: join(dir, "repo") },
+      sonar: { projectKey: "acme_app" },
+      limits: { itemMinutes: 1 },
+    }),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    log: () => {},
+    readLog: () => [spent],
+    providers: [world.model],
+    coder: world.coder,
+    fetch: fakeFetch({}).fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+  });
+  t.after(() => crew.dispose());
+
+  const result = await crew.runItem(ITEM, new AbortController().signal);
+
+  assert.equal(result.entry?.outcome, "needs-human");
+  assert.equal(result.entry?.reason, "time budget exceeded");
+  // Neither the Planner nor Tirion was asked.
+  assert.deepEqual(world.started(), []);
 });
 
 test("what the cleanup of a finished item cannot remove is in the run log", async (t) => {

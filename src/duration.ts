@@ -1,6 +1,7 @@
 import type { RunLogEntry } from "./runlog.ts";
 
 const SECOND_MS = 1000;
+const MINUTE_MS = 60_000;
 const MINUTE_S = 60;
 const HOUR_S = 3600;
 
@@ -50,6 +51,26 @@ export function itemDurations(entries: readonly RunLogEntry[]): Map<string, numb
     }
   }
   return durations;
+}
+
+/** The milliseconds a finished step took, as its `step.finished` line says; 0 when it does not. */
+function stepMs(entry: RunLogEntry): number {
+  const ms = entry.detail?.durationMs;
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/**
+ * The minutes an item was worked on: the sum of the durations of its finished steps, over every
+ * round. It is read from the `step.finished` lines alone, never from the time between two lines,
+ * so the time between steps and the time the process was down count for nothing. A step that was
+ * started and never finished, and a line of an older log that has no duration, count as zero.
+ */
+export function activeMinutes(entries: readonly RunLogEntry[], item: string): number {
+  let ms = 0;
+  for (const entry of entries) {
+    if (entry.item === item && entry.event === "step.finished") ms += stepMs(entry);
+  }
+  return ms / MINUTE_MS;
 }
 
 /** The durations of the given items alone, in their order; an item without one is left out. */

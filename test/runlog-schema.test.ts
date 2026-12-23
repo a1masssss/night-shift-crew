@@ -26,7 +26,7 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
     detail: { source: "todo", title: "Handle the empty list", resumed: false },
   },
   "step.started": { ...CODER, detail: { step: "code" } },
-  "step.finished": { ...CODER, detail: { step: "code", status: "succeeded" } },
+  "step.finished": { ...CODER, detail: { step: "code", status: "succeeded", durationMs: 840 } },
   "tirion.started": { ...CODER, detail: { label: "round-0", attempt: 1, resumed: false } },
   "tirion.finished": {
     ...CODER,
@@ -96,6 +96,8 @@ test("a field an event may leave out is not asked for", () => {
       detail: { label: "round-1", attempt: 2, status: "failed", exitCode: 75 },
     }),
     sample("item.finished", { detail: { outcome: "merged" } }),
+    // A line of a log written before a step had a duration.
+    sample("step.finished", { detail: { step: "code", status: "succeeded" } }),
     line("run.finished", { ...SUPERVISOR, detail: { items: 0 } }),
     line("backlog.scanned", { role: "scout", detail: { items: 0, pending: 0 } }),
     line("worktree.cleanup.failed", { ...SUPERVISOR, detail: { error: "Not a worktree" } }),
@@ -145,6 +147,10 @@ const BAD_LINES: readonly (readonly [string, string])[] = [
   [line("worktree.cleanup.failed", { ...SUPERVISOR, item: 7 }), "item is not a string"],
   [line("human.input.requested", { detail: null }), "detail is not an object"],
   [sample("step.finished", { detail: { step: "code" } }), "detail.status is missing"],
+  [
+    sample("step.finished", { detail: { step: "code", status: "succeeded", durationMs: "14m" } }),
+    "detail.durationMs is not a number",
+  ],
   [sample("gate.failed", { detail: { pr: "7", summary: "" } }), "detail.pr is not a number"],
   [sample("run.started", { detail: { endAt: 7 } }), "detail.endAt is not a string"],
   [

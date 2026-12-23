@@ -254,6 +254,17 @@ export interface TaskFixtureOptions {
   readonly item?: BacklogItem;
   /** The crew's memory: the record step keeps lessons in it and the Planner recalls them. */
   readonly memory?: CrewMemory;
+  /** The time budget of an item (`limits.itemMinutes`). @default 90 */
+  readonly itemMinutes?: number;
+}
+
+/** The run log line of a finished step that took `minutes`, as any process of the run wrote it. */
+export function logWorked(runLog: RunLog, minutes: number, item: string = ITEM.id): void {
+  runLog.append("step.finished", {
+    item,
+    role: "coder",
+    detail: { step: "code", status: "succeeded", durationMs: minutes * 60_000 },
+  });
 }
 
 /** Everything `runTask` needs, on fakes, with its state under `dir`. */
@@ -270,6 +281,7 @@ export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): Task
     gatekeeper: world.gatekeeper,
     ledger,
     reviseRounds: 3,
+    budget: { itemMinutes: fixture.itemMinutes ?? 90, readLog: () => runLog.entries() },
     ...(memory ? { remember: (learned: Learned) => memory.learn(learned) } : {}),
     log: (event, fields) => void runLog.append(event, fields),
   };

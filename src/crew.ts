@@ -18,6 +18,7 @@ import { Reporter } from "./reporter.ts";
 import { createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
 import { PLANNER_AGENT_ID, plannerAgent } from "./roles/planner.ts";
 import { createNarrator, reporterAgent } from "./roles/reporter.ts";
+import type { RunLogEntry } from "./runlog.ts";
 import { createScout } from "./scout/scout.ts";
 import { SonarClient } from "./sonar.ts";
 import type { StepLog, TaskDeps } from "./steps.ts";
@@ -101,6 +102,11 @@ export interface CrewSetup {
   readonly publish?: PublishFile;
   /** Writes the crew's run log events. */
   readonly log: StepLog;
+  /**
+   * Reads the run log written so far: an item's time budget (`limits.itemMinutes`) is measured on
+   * it. Without it no time is counted.
+   */
+  readonly readLog?: () => readonly RunLogEntry[];
   /** Runs git and npm in the target checkout. @default an Omega sandbox rooted there */
   readonly run?: RunCommand;
   /** The model providers of the agents. @default the provider of the configured model */
@@ -241,6 +247,7 @@ export function createCrew(setup: CrewSetup): Crew {
     }),
     ledger,
     reviseRounds: config.limits.reviseRounds,
+    budget: { itemMinutes: config.limits.itemMinutes, readLog: setup.readLog ?? (() => []) },
     remember: (learned) => memory.learn(learned),
     log: setup.log,
   };
