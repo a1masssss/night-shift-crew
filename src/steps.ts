@@ -429,6 +429,24 @@ async function keepConventions(
 }
 
 /**
+ * The files a merged item changed, from git, for the briefs of later items with a similar title.
+ * Like its lesson, they are a help for later nights: when git cannot say, the entry is written
+ * without them and the item stays merged.
+ */
+async function mergedFiles(
+  deps: TaskDeps,
+  outcome: LedgerOutcome,
+  item: BacklogItem,
+): Promise<Pick<LedgerRecord, "changedFiles">> {
+  if (outcome !== "merged") return {};
+  try {
+    return { changedFiles: await deps.workspace.changedFiles(item) };
+  } catch {
+    return {};
+  }
+}
+
+/**
  * Appends the outcome of an item to the ledger, which keeps one entry per item. The lesson goes
  * to the memory first, by the item's id, so a kill between the two loses neither; so do the
  * conventions of a merged item, by their own text.
@@ -452,6 +470,7 @@ async function writeOutcome(deps: TaskDeps, input: JsonObject): Promise<LedgerEn
     ...(result.lastError ? { lastError: result.lastError } : {}),
     reviseRounds: rounds,
     ...(gate === "" ? {} : { detail: { gate } }),
+    ...(await mergedFiles(deps, result.outcome, item)),
   };
   await keepLesson(deps, revise, { item, outcome: result.outcome, rounds, summary });
   await keepConventions(deps, result.outcome, { title: item.title, summary });

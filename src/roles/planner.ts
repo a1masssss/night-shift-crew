@@ -1,4 +1,4 @@
-import { agent, type MemoryPolicy, type OmegaAgent } from "@future-agi/omega-core";
+import { agent, type JsonObject, type MemoryPolicy, type OmegaAgent } from "@future-agi/omega-core";
 
 export const PLANNER_AGENT_ID = "planner";
 
@@ -40,14 +40,24 @@ export const PLANNER_MEMORY: MemoryPolicy = {
 
 /**
  * What the Planner is asked, as a workflow input template: the `{{input.*}}` placeholders are
- * filled from the backlog item the workflow runs for.
+ * filled from the backlog item the workflow runs for. `{{input.similar}}` is the section on the
+ * earlier items like it (`plannerInput`), which is empty when there is none.
  */
 export const PLANNER_INPUT_TEMPLATE = [
   "Work item {{input.id}} (source: {{input.source}}, priority {{input.priority}})",
   "Title: {{input.title}}",
   "",
-  "{{input.detail}}",
+  "{{input.detail}}{{input.similar}}",
 ].join("\n");
+
+/**
+ * The workflow input of an item (`itemToJson`) with the section on similar items merged earlier
+ * (`similarItemsSection`), set off from the detail by an empty line. An empty section adds
+ * nothing to the prompt.
+ */
+export function plannerInput(item: JsonObject, similar: string): JsonObject {
+  return { ...item, similar: similar === "" ? "" : `\n\n${similar}` };
+}
 
 /** The Planner agent. It has no tools: it reads the item and its lessons, and writes the brief. */
 export function plannerAgent(model: string): OmegaAgent {

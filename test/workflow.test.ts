@@ -29,6 +29,7 @@ test("a green item goes from plan to merge and into the ledger", async (t) => {
       summary: "Implemented in round-0.",
       reviseRounds: 0,
       detail: { gate: "Quality gate passed" },
+      changedFiles: ["src/list.ts", "test/list.test.ts"],
     },
   ]);
   assert.deepEqual(result.entry, ledger.get("todo-1"));
@@ -76,6 +77,40 @@ test("the planner reads the item and the coder gets its brief", async (t) => {
   assert.equal(code?.resume, null);
   assert.match(String(code?.prompt), /Task brief from the Planner:\nGoal: handle the empty list\./);
   assert.match(String(code?.prompt), /Do not push/);
+});
+
+test("the planner is told the files that merged items with a similar title changed", async (t) => {
+  const dir = tempDir(t);
+  const first = taskFixture(join(dir, "first"));
+  await runTask(first.options);
+  // The first item had no earlier one: its prompt ends with the item.
+  assert.match(String(first.world.startsOf("plan")[0]?.prompt), /handle the empty list$/);
+
+  const similar = { ...ITEM, id: "todo-2", title: "Handle the empty list of users" };
+  const second = taskFixture(join(dir, "second"), { item: similar, ledger: first.ledger });
+  await runTask(second.options);
+
+  const prompt = String(second.world.startsOf("plan")[0]?.prompt);
+  assert.ok(
+    prompt.endsWith(
+      [
+        "src/list.ts:12 TODO handle the empty list",
+        "",
+        "Similar items merged earlier, with the files each one changed:",
+        "- Handle the empty list",
+        "  - src/list.ts",
+        "  - test/list.test.ts",
+      ].join("\n"),
+    ),
+    prompt,
+  );
+  // The steps after the Planner read the item out of the same input.
+  assert.equal(second.ledger.get("todo-2")?.title, "Handle the empty list of users");
+
+  const other = { ...ITEM, id: "todo-3", title: "Bump zod" };
+  const third = taskFixture(join(dir, "third"), { item: other, ledger: first.ledger });
+  await runTask(third.options);
+  assert.doesNotMatch(String(third.world.startsOf("plan")[0]?.prompt), /Similar items/);
 });
 
 test("failed local checks go back to code with the output, in the same session", async (t) => {
