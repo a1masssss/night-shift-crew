@@ -1,0 +1,5 @@
+{"ts":"2026-12-01T22:00:00.000Z","run":"night-20261201T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-02T07:00:00.000Z"}}
+{"ts":"2026-12-01T22:00:05.000Z","run":"night-20261201T220000Z","event":"item.started","item":"old-0","role":"supervisor","detail":{"source":"todo","title":"Drop the unused import","resumed":false}}
+{"ts":"2026-12-01T23:30:00.000Z","run":"night-20261201T220000Z","event":"step.finished","item":"old-0","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":5400000}}
+{"ts":"2026-12-01T23:31:00.000Z","run":"night-20261201T220000Z","event":"item.finished","item":"old-0","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/1"}}
+{"ts":"2026-12-02T07:00:00.000Z","run":"night-20261201T220000Z","event":"run.finished","role":"supervisor","detail":{"items":1}}

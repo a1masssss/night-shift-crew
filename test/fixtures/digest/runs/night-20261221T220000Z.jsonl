@@ -1,0 +1,9 @@
+{"ts":"2026-12-21T22:00:00.000Z","run":"night-20261221T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-22T07:00:00.000Z"}}
+{"ts":"2026-12-21T22:00:05.000Z","run":"night-20261221T220000Z","event":"item.started","item":"todo-5","role":"supervisor","detail":{"source":"todo","title":"Rewrite the parser","resumed":false}}
+{"ts":"2026-12-21T22:50:00.000Z","run":"night-20261221T220000Z","event":"step.finished","item":"todo-5","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":2900000}}
+{"ts":"2026-12-21T23:40:00.000Z","run":"night-20261221T220000Z","event":"step.finished","item":"todo-5","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":2950000}}
+{"ts":"2026-12-21T23:45:00.000Z","run":"night-20261221T220000Z","event":"item.finished","item":"todo-5","role":"supervisor","detail":{"outcome":"needs-human"}}
+{"ts":"2026-12-21T23:45:05.000Z","run":"night-20261221T220000Z","event":"item.started","item":"issue-9","role":"supervisor","detail":{"source":"github-issues","title":"Add a retry to the upload","resumed":false}}
+{"ts":"2026-12-22T00:30:00.000Z","run":"night-20261221T220000Z","event":"step.finished","item":"issue-9","role":"gatekeeper","detail":{"step":"gate","status":"succeeded","durationMs":1750000}}
+{"ts":"2026-12-22T00:31:00.000Z","run":"night-20261221T220000Z","event":"item.finished","item":"issue-9","role":"supervisor","detail":{"outcome":"needs-human"}}
+{"ts":"2026-12-22T07:00:00.000Z","run":"night-20261221T220000Z","event":"run.finished","role":"supervisor","detail":{"items":2}}

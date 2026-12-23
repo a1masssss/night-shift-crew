@@ -141,12 +141,49 @@ export function formatRun(run: RunSummary): string {
   ].join("  ");
 }
 
+/** One run log: a night of the crew, as its file tells it. */
+export interface RunLogFile {
+  /** The name of the log file without `.jsonl`. */
+  readonly runId: string;
+  /** The lines of the log, oldest first. */
+  readonly entries: readonly RunLogEntry[];
+}
+
+/**
+ * Every run log of the directory with its entries, in the order of the file names. A corrupt log
+ * throws a `CorruptLogError`.
+ */
+export function readRunLogs(runsDir: string): RunLogFile[] {
+  return listRunLogs(runsDir).map((file) => ({
+    runId: file.slice(0, -RUN_LOG_SUFFIX.length),
+    entries: parseRunLog(readFileSync(join(runsDir, file), "utf8"), file),
+  }));
+}
+
+/**
+ * The run logs of the directory, or undefined when one of them is corrupt: that log is named on
+ * standard error, and the command that asked has nothing to read.
+ */
+export function loadRunLogs(
+  runsDir: string,
+  err: (line: string) => void,
+): RunLogFile[] | undefined {
+  try {
+    return readRunLogs(runsDir);
+  } catch (error) {
+    if (!(error instanceof CorruptLogError)) throw error;
+    err(error.message);
+    return undefined;
+  }
+}
+
+function summarise(log: RunLogFile): RunSummary {
+  return summariseRun(log.runId, log.entries);
+}
+
 /** Every run that has a log in the directory, in the order of the file names. */
 export function readHistory(runsDir: string): RunSummary[] {
-  return listRunLogs(runsDir).map((file) => {
-    const entries = parseRunLog(readFileSync(join(runsDir, file), "utf8"), file);
-    return summariseRun(file.slice(0, -RUN_LOG_SUFFIX.length), entries);
-  });
+  return readRunLogs(runsDir).map(summarise);
 }
 
 export interface HistoryOptions {
@@ -170,14 +207,9 @@ function historyLines(runs: readonly RunSummary[], json: boolean): string[] {
  * is named on standard error and nothing is listed: `FAILURE`.
  */
 export function runHistory(options: HistoryOptions): ExitCode {
-  let runs: RunSummary[];
-  try {
-    runs = readHistory(options.runsDir);
-  } catch (error) {
-    if (!(error instanceof CorruptLogError)) throw error;
-    options.err(error.message);
-    return EXIT_CODES.FAILURE;
-  }
+  const logs = loadRunLogs(options.runsDir, options.err);
+  if (!logs) return EXIT_CODES.FAILURE;
+  const runs = logs.map(summarise);
   for (const line of historyLines(runs, options.json ?? false)) options.out(line);
   return EXIT_CODES.OK;
 }

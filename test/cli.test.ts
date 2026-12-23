@@ -20,6 +20,7 @@ import { completionScript } from "../src/completion.ts";
 import { CONFIG_ENV, DEFAULT_CONFIG_PATH } from "../src/config.ts";
 import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
 import { DASHBOARD_USAGE } from "../src/dashboard.ts";
+import { DIGEST_USAGE, NO_NIGHTS } from "../src/digest.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import { EXIT_CODES, type ExitCode } from "../src/exit-codes.ts";
 import type { BacklogItem } from "../src/item.ts";
@@ -1480,6 +1481,66 @@ test("timeline writes a run log as one HTML page, without a run, a configuration
   assert.match(usageOf("timeline"), /^Usage: .* timeline <run-log> --out <file\.html>$/m);
 });
 
+test("digest writes reports/digest-<date>.md from the run logs and the ledger, without a run, a configuration or a credential", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const now = context.now();
+  const file = join(dir, "reports", `digest-${now.toISOString().slice(0, 10)}.md`);
+  const hoursAgo = (hours: number) => () => new Date(now.getTime() - hours * HOUR);
+  const log = new RunLog({ dir: join(dir, "runs"), runId: "night-1", now: hoursAgo(2) });
+  log.append("item.finished", { item: ITEM.id, role: "supervisor", detail: { outcome: "merged" } });
+  log.append("step.finished", {
+    item: ITEM.id,
+    role: "coder",
+    detail: { step: "code", status: "succeeded", durationMs: 90_000 },
+  });
+  const ledger = new Ledger({
+    path: statePaths(join(dir, ".nightshift")).ledger,
+    now: hoursAgo(2),
+  });
+  ledger.record({ item: ITEM.id, outcome: "merged", source: ITEM.source });
+
+  // Without the flag the digest looks a week back.
+  assert.equal(await main(["digest"], context), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), [`Wrote ${file}`]);
+  const week = readFileSync(file, "utf8");
+  assert.ok(week.includes("The last 7 days, from "));
+  assert.ok(week.includes("| night-1 | 1 | 0 | 0 |"));
+  assert.ok(week.includes("1. `code` of `todo-1` in night-1: 1m 30s"));
+  assert.ok(week.includes("| todo | 1 | 1 | 0 | 0 |"));
+
+  // --days states another window, and the digest of the same day is written over.
+  assert.equal(await main(["digest", "--days", "30"], context), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), [`Wrote ${file}`]);
+  assert.ok(readFileSync(file, "utf8").includes("The last 30 days, from "));
+  assert.deepEqual(readdirSync(join(dir, "reports")), [
+    `digest-${now.toISOString().slice(0, 10)}.md`,
+  ]);
+  assert.deepEqual(err, []);
+
+  // Days that are no whole number above zero write nothing, and the exit code is the one of usage.
+  rmSync(file);
+  assert.equal(await main(["digest", "--days"], context), EXIT_CODES.USAGE);
+  assert.equal(await main(["digest", "--days", "0"], context), EXIT_CODES.USAGE);
+  assert.equal(await main(["digest", "7"], context), EXIT_CODES.USAGE);
+  assert.deepEqual(err.splice(0), [DIGEST_USAGE, DIGEST_USAGE, DIGEST_USAGE]);
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.match(usageOf("digest"), /^Usage: .* digest \[--days <n>\]$/m);
+  assert.ok(usageOf("digest").includes("(default: 7)"));
+});
+
+test("digest in a checkout without a run writes a digest that says so", async (t) => {
+  const { context, out, dir } = setup(t, { env: {}, noConfig: true });
+
+  assert.equal(await main(["digest"], context), EXIT_CODES.OK);
+
+  const [file] = readdirSync(join(dir, "reports"));
+  assert.deepEqual(out, [`Wrote ${join(dir, "reports", String(file))}`]);
+  assert.ok(readFileSync(join(dir, "reports", String(file)), "utf8").includes(NO_NIGHTS));
+  assert.deepEqual(readdirSync(dir), ["reports"]);
+});
+
 test("memory lists and prunes the lessons of the checkout, without a configuration or a credential", async (t) => {
   const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
   const kept = await memoryWith(t, statePaths(join(dir, ".nightshift")).memory, [
@@ -1903,6 +1964,14 @@ function mainFailures(): FailureCase[] {
       scenario: bare,
       code: failure,
     },
+    { name: "digest of no days", argv: ["digest", "--days", "0"], scenario: bare, code: usage },
+    {
+      name: "digest of a corrupt log",
+      argv: ["digest"],
+      scenario: bare,
+      files: { [log]: "not json\n{}\n" },
+      code: failure,
+    },
     { name: "memory without a subcommand", argv: ["memory"], scenario: bare, code: usage },
     {
       name: "memory prune without --older-than",
@@ -2005,7 +2074,9 @@ test("<command> --help and help <command> print the usage of every command, and 
     assert.equal(lines[command.synopsis.length + 1], command.summary);
     for (const option of command.options) {
       const line = lines.find((flag) => flag.startsWith(`  ${option.name} `));
-      assert.ok(line?.endsWith(`  ${option.description}`), `${name} ${option.name}`);
+      // A flag that has a default states it after its description.
+      const stated = option.default === undefined ? "" : ` (default: ${option.default})`;
+      assert.ok(line?.endsWith(`  ${option.description}${stated}`), `${name} ${option.name}`);
     }
     assert.ok(lines.some((line) => line.startsWith(`  ${CONFIG_FLAG} <path>  `)));
     assert.ok(
@@ -2116,6 +2187,7 @@ test("every command of the table states its usage once: a summary, a synopsis, i
     ["verify-log", VERIFY_LOG_USAGE],
     ["dashboard", DASHBOARD_USAGE],
     ["timeline", TIMELINE_USAGE],
+    ["digest", DIGEST_USAGE],
     ["memory", MEMORY_USAGE],
     ["completion", COMPLETION_USAGE],
   ] as const) {

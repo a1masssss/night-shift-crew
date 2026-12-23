@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { COMMAND_TABLE, CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG } from "../src/cli.ts";
 import { type CompletionTable, completionScript, isShell, SHELL_NAMES } from "../src/completion.ts";
 import { PORT_FLAG } from "../src/dashboard.ts";
+import { DAYS_FLAG } from "../src/digest.ts";
 import { OLDER_THAN_FLAG, TAG_FLAG } from "../src/memory-command.ts";
 import { OUT_FLAG } from "../src/timeline-command.ts";
 
@@ -47,6 +48,7 @@ test("the command table lists every command and flag the CLI parses", () => {
   // The flags a command with operands parses itself are in the table too.
   assert.deepEqual(commands.get("dashboard")?.flags, [PORT_FLAG]);
   assert.deepEqual(commands.get("timeline")?.flags, [OUT_FLAG]);
+  assert.deepEqual(commands.get("digest")?.flags, [DAYS_FLAG]);
   assert.deepEqual(
     [...(commands.get("memory")?.flags ?? [])].sort(),
     [DRY_RUN_FLAG, JSON_FLAG, OLDER_THAN_FLAG, TAG_FLAG].sort(),

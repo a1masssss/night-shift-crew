@@ -40,6 +40,7 @@ import {
   runDashboard,
   type ServerFactory,
 } from "./dashboard.ts";
+import { DAYS_FLAG, DEFAULT_DAYS, MAX_DAYS, runDigest } from "./digest.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
 import { type Env, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
@@ -560,6 +561,23 @@ function timeline(ctx: CliContext, args: readonly string[]): ExitCode {
 }
 
 /**
+ * `digest [--days <n>]`: writes what the run logs and the ledger state for the last days, a week
+ * without the flag, to `reports/digest-<date>.md`. It reads what is on disk and the clock, and
+ * needs no credential, no configuration and no running supervisor.
+ */
+function digest(ctx: CliContext, args: readonly string[]): ExitCode {
+  return runDigest({
+    args,
+    runsDir: join(ctx.cwd, RUNS_DIR),
+    ledgerPath: statePaths(stateDirOf(ctx)).ledger,
+    reportsDir: join(ctx.cwd, REPORTS_DIR),
+    now: ctx.now,
+    out: ctx.out,
+    err: ctx.err,
+  });
+}
+
+/**
  * `memory list` and `memory prune`: lists the lessons the Planner recalls, or removes the old
  * ones, in the memory of the checkout. It needs no credential and no configuration.
  */
@@ -646,6 +664,9 @@ const EXAMPLE_LOG = `${RUNS_DIR}/night-20261222T214349Z.jsonl`;
 
 /** What stands for the port of `dashboard`: the range it may be in, as its own usage states it. */
 const PORT_VALUE = `<1-${MAX_PORT}>`;
+
+/** What stands for the days of `digest`, as its own usage states it. */
+const DAYS_VALUE = "<n>";
 
 const COMMANDS = new Map<string, Command>([
   [
@@ -762,6 +783,24 @@ const COMMANDS = new Map<string, Command>([
         },
       ],
       example: `timeline ${EXAMPLE_LOG} ${OUT_FLAG} timeline.html`,
+    }),
+  ],
+  [
+    "digest",
+    command({
+      run: digest,
+      operands: true,
+      summary: `write the digest of the last days to ${REPORTS_DIR}/digest-<date>.md`,
+      synopsis: [`digest [${DAYS_FLAG} ${DAYS_VALUE}]`],
+      options: [
+        {
+          name: DAYS_FLAG,
+          value: DAYS_VALUE,
+          description: `the days to look back from now, 1 to ${MAX_DAYS}`,
+          default: String(DEFAULT_DAYS),
+        },
+      ],
+      example: `digest ${DAYS_FLAG} ${DEFAULT_DAYS}`,
     }),
   ],
   [
