@@ -57,6 +57,7 @@ An item also has a time budget, `limits.itemMinutes` (default 90). Its active ti
 - Stops at a configured end time, then runs the Reporter.
 - Handles SIGTERM by finishing the current step's checkpoint and exiting.
 - Pause file: while `.nightshift/PAUSE` exists, no item starts. The file is looked for just before an item starts, never during one and not when there is no item to start, so the item in flight finishes. The supervisor logs `run.paused` once, looks again every 5 seconds while the heartbeats go on, logs `run.unpaused` once when the file is gone, and scans the backlog again. Only the existence of the file counts, and the supervisor never creates or deletes it. The end time and SIGTERM end a hold without a `run.unpaused`.
+- Lock file: one supervisor per checkout, since two would corrupt the ledger. `start` creates `.nightshift/supervisor.lock`, `{"pid": <number>, "startedAt": "<ISO 8601 UTC>"}`, with an exclusive write before it touches the run or the ledger. When the file is there and the process of its pid is alive, the start prints the pid, the start time and the path of the lock to standard error, changes nothing and exits with code 75; a file that cannot be read as a lock is treated the same way, and the message says to delete it by hand. When that process is dead, or the pid is the supervisor's own, the lock is taken over and `lock.recovered` is logged once, after `run.started` or `run.resumed`, with the pid and the start time the file had. Liveness is decided by the pid alone (signal 0: only `ESRCH` is dead). The lock is removed when the supervisor ends as it should, at the end time or on SIGTERM, and only while it still holds this pid; a killed supervisor leaves it for the next start to take over. `start --dry-run` and the other commands do not take the lock.
 
 ## Durability (the pull-the-plug test)
 
@@ -140,6 +141,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 src/
   supervisor.ts        loop, signals, end time
   pause.ts             the pause file and the hold between items
+  supervisor-lock.ts   the lock file that keeps a second supervisor off the checkout
   workflow.ts          the task workflow
   checkpoint.ts        atomic checkpoint saver and loader
   ledger.ts            append-only ledger
