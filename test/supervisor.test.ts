@@ -10,6 +10,7 @@ import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
 import { FLAKY_TAG, type Lesson } from "../src/memory.ts";
 import { createNotifier, type RunNotifier } from "../src/notify.ts";
 import { PAUSE_POLL_INTERVAL_MS } from "../src/pause.ts";
+import { QuarantineError } from "../src/quarantine.ts";
 import { RunLog } from "../src/runlog.ts";
 import type { Backlog } from "../src/scout/scout.ts";
 import {
@@ -27,6 +28,7 @@ import {
   type SupervisorOptions,
   stopOnSignals,
   wallSleepUnless,
+  withoutQuarantined,
 } from "../src/supervisor.ts";
 import type { TaskRunResult } from "../src/workflow.ts";
 import { manualTimers, tempDir } from "./helpers.ts";
@@ -612,6 +614,106 @@ test("a scan that fails is logged and the backlog is scanned again", async (t) =
     items: 1,
     pending: 1,
     failures: [{ source: "sonar", error: "503" }],
+  });
+});
+
+test("withoutQuarantined keeps the order of the items and leaves out the quarantined ones", () => {
+  const quarantined = new Set(["a", "not-in-the-backlog"]);
+
+  assert.deepEqual(withoutQuarantined([B, A, item("c")], quarantined), [B, item("c")]);
+  // The id is matched as it is written.
+  assert.deepEqual(withoutQuarantined([item("A")], quarantined), [item("A")]);
+  assert.deepEqual(withoutQuarantined([A], quarantined), []);
+  assert.deepEqual(withoutQuarantined([A, B], new Set()), [A, B]);
+});
+
+test("a quarantined item is never taken, and every scan names it as skipped with its reason", async (t) => {
+  const waits = { id: "a", reason: "Waits for a decision" };
+  const reads = { count: 0 };
+  const { supervisor, log, ledger, ran, sleeps } = setup(t, {
+    scans: [[A, B, item("c"), item("done")]],
+    options: {
+      quarantine: () => {
+        reads.count += 1;
+        return [
+          waits,
+          { id: "done", reason: "Finished before it was listed" },
+          { id: "gone", reason: "Not in the backlog" },
+        ];
+      },
+    },
+  });
+  ledger.record({ item: "done", outcome: "merged" });
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 2 });
+
+  // The most urgent item is the quarantined one: the crew went on with the next.
+  assert.deepEqual(ran, ["b", "c"]);
+  assert.equal(ledger.has("a"), false);
+  // The list was read once, as the run started.
+  assert.equal(reads.count, 1);
+  const scanned = log.entries().filter((line) => line.event === "backlog.scanned");
+  // Only what the crew would have taken is skipped: not an item in the ledger, nor one no scan found.
+  assert.deepEqual(scanned[0]?.detail, { items: 4, pending: 2, skipped: [waits] });
+  assert.deepEqual(scanned[1]?.detail, { items: 4, pending: 1, skipped: [waits] });
+  // With nothing but the quarantined item left the scan is an empty one: the crew sleeps.
+  assert.deepEqual(scanned[2]?.detail, { items: 4, pending: 0, skipped: [waits] });
+  assert.equal(sleeps[0], IDLE_MS);
+});
+
+test("a run without a quarantine list, or with an empty one, names no skipped item", async (t) => {
+  for (const options of [{}, { quarantine: () => [] }]) {
+    const { supervisor, log, ran } = setup(t, { scans: [[A]], options });
+
+    await supervisor.run();
+
+    assert.deepEqual(ran, ["a"]);
+    const scanned = log.entries().filter((line) => line.event === "backlog.scanned");
+    assert.deepEqual(scanned[0]?.detail, { items: 1, pending: 1 });
+  }
+});
+
+test("a quarantine list that cannot be read stops the run before anything is logged or taken", async (t) => {
+  const unreadable = new QuarantineError(
+    "The quarantine list cannot be read: it is not valid JSON",
+  );
+  const { supervisor, ran, calls, events, checkpoints } = setup(t, {
+    scans: [[A, B]],
+    options: {
+      resumed: true,
+      quarantine: () => {
+        throw unreadable;
+      },
+    },
+  });
+  saveCheckpoint(checkpoints, "b", itemToJson(B));
+
+  await assert.rejects(supervisor.run(), unreadable);
+
+  // Not the item in flight either, and neither a scan nor a report.
+  assert.deepEqual(ran, []);
+  assert.deepEqual(events(), []);
+  assert.deepEqual(calls, { scans: 0, reports: 0, publishes: 0 });
+  assert.deepEqual(checkpoints.items(), ["b"]);
+});
+
+test("a restart leaves an item in flight that was quarantined since, with its checkpoint", async (t) => {
+  const { supervisor, checkpoints, ran, log } = setup(t, {
+    scans: [[A, B]],
+    options: { resumed: true, quarantine: () => [{ id: "b", reason: "Broke the build" }] },
+  });
+  saveCheckpoint(checkpoints, "b", itemToJson(B));
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 1 });
+
+  assert.deepEqual(ran, ["a"]);
+  // It goes on from there once it is off the list.
+  assert.deepEqual(checkpoints.items(), ["b"]);
+  const scanned = log.entries().filter((line) => line.event === "backlog.scanned");
+  assert.deepEqual(scanned[0]?.detail, {
+    items: 2,
+    pending: 1,
+    skipped: [{ id: "b", reason: "Broke the build" }],
   });
 });
 

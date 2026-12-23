@@ -4,6 +4,7 @@ import { COMMAND_TABLE, CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG } from "../src/cli.
 import { type CompletionTable, completionScript, isShell, SHELL_NAMES } from "../src/completion.ts";
 import { PORT_FLAG } from "../src/dashboard.ts";
 import { OLDER_THAN_FLAG, TAG_FLAG } from "../src/memory-command.ts";
+import { REASON_FLAG } from "../src/quarantine.ts";
 import { OUT_FLAG } from "../src/timeline-command.ts";
 
 /** A table no command or flag of the CLI is in: what a script says of it comes from it alone. */
@@ -38,8 +39,8 @@ function hasWord(script: string, word: string): boolean {
 test("the command table lists every command and flag the CLI parses", () => {
   const { commands, globalFlags } = COMMAND_TABLE;
 
-  assert.ok(commands.size >= 12);
-  for (const command of ["start", "doctor", "verify-log", "memory", "completion"]) {
+  assert.ok(commands.size >= 13);
+  for (const command of ["start", "doctor", "verify-log", "memory", "quarantine", "completion"]) {
     assert.ok(commands.has(command), command);
   }
   assert.deepEqual(commands.get("start")?.flags, [DRY_RUN_FLAG]);
@@ -51,6 +52,7 @@ test("the command table lists every command and flag the CLI parses", () => {
     [...(commands.get("memory")?.flags ?? [])].sort(),
     [DRY_RUN_FLAG, JSON_FLAG, OLDER_THAN_FLAG, TAG_FLAG].sort(),
   );
+  assert.deepEqual(commands.get("quarantine")?.flags, [REASON_FLAG]);
   assert.deepEqual(globalFlags, [CONFIG_FLAG]);
 });
 

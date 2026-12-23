@@ -96,6 +96,19 @@ test("dryRun of an empty backlog, or of one that is all done, has nothing to tak
   assert.deepEqual(filesOf(done.dir), done.before);
 });
 
+test("dryRun leaves out the quarantined items, as the supervisor does", async (t) => {
+  const backlog: Backlog = { items: [ISSUE, SMELL, FIXME], failures: [] };
+  const { dir, ledger, scout, before } = setup(t, backlog, [SMELL.id]);
+
+  const found = await dryRun(scout, ledger, new Set([ISSUE.id, "not-in-the-backlog"]));
+
+  assert.deepEqual(found.lines, ["1. todo-1  [todo, priority 3]  Do todo-1"]);
+  assert.deepEqual(filesOf(dir), before);
+  // With every item that is left quarantined there is nothing to take.
+  const all = new Set([ISSUE.id, FIXME.id]);
+  assert.deepEqual((await dryRun(scout, ledger, all)).lines, [NOTHING_TO_TAKE]);
+});
+
 test("dryRun passes on the sources that failed, with the items of the others", async (t) => {
   const failures = [{ source: "sonar", error: "SonarQube answered 503" }];
   const { scout, ledger } = setup(t, { items: [FIXME], failures });

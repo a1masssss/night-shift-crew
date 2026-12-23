@@ -54,6 +54,14 @@ import { OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts
 import { createNotifier, type NotifyFetch, type RunNotifier } from "./notify.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
+import {
+  QUARANTINE_FILE,
+  type QuarantineEntry,
+  quarantineReasons,
+  REASON_FLAG,
+  readQuarantine,
+  runQuarantineCommand,
+} from "./quarantine.ts";
 import { REPORTS_DIR } from "./reporter.ts";
 import { PLANNER_AGENT_ID } from "./roles/planner.ts";
 import { type IntervalTimers, type RunLog, readRunLog } from "./runlog.ts";
@@ -145,6 +153,11 @@ interface CommandContext extends CliContext {
 
 function stateDirOf(ctx: CliContext): string {
   return join(ctx.cwd, STATE_DIR);
+}
+
+/** The quarantine list of the checkout: `.nightshift/quarantine.json`. */
+function quarantinePathOf(ctx: CliContext): string {
+  return join(stateDirOf(ctx), QUARANTINE_FILE);
 }
 
 function runnerFor(ctx: CliContext, root: string): RunCommand {
@@ -286,6 +299,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       lastStartMinutes: config.limits.lastStartMinutes,
       stop: shift.stop,
       paused: pauseFileCheck(stateDirOf(ctx)),
+      quarantine: () => readQuarantine(quarantinePathOf(ctx)),
       heartbeatDetail: () => log.activity.detail(),
       started: async () => {
         logRecovered(log, shift.recovered);
@@ -317,14 +331,18 @@ function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): Ex
 
 /**
  * `start --dry-run`: scans the backlog once and prints the items `start` would take, in its
- * order. No crew is hired and no run is opened: it calls no model and no Tirion, and writes
- * neither the ledger nor a run log.
+ * order, without the quarantined ones. No crew is hired and no run is opened: it calls no model
+ * and no Tirion, and writes neither the ledger nor a run log.
  */
-async function startDryRun(ctx: CliContext, staff: Staff): Promise<ExitCode> {
+async function startDryRun(
+  ctx: CliContext,
+  staff: Staff,
+  quarantined: readonly QuarantineEntry[],
+): Promise<ExitCode> {
   const { config, env } = staff;
   const scout = createScout({ config, secrets: env, run: runnerFor(ctx, config.target.path) });
   const ledger = new Ledger({ path: statePaths(stateDirOf(ctx)).ledger });
-  const found = await dryRun(scout, ledger);
+  const found = await dryRun(scout, ledger, quarantineReasons(quarantined));
   for (const line of found.lines) ctx.out(line);
   return reportFailures(ctx, found.failures);
 }
@@ -368,10 +386,13 @@ async function runShifts(
  * a live supervisor on the checkout, or a lock that cannot be read, it says so and exits with
  * `LOCK_HELD`. The lock is removed when the shifts end as they should, at the end time or on a
  * request to stop; a process that crashes or is killed leaves it, and the next start takes it over.
+ * The quarantine list is read before all of that: one that cannot be read is the error of the
+ * command, with no lock taken, no run opened and no item looked at.
  */
 async function start(ctx: CommandContext, flags: readonly string[]): Promise<ExitCode> {
   const staff = staffOf(ctx);
-  if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff);
+  const quarantined = readQuarantine(quarantinePathOf(ctx));
+  if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff, quarantined);
   const lock = lockOf(ctx);
   const taken = acquireLock(lock);
   if (taken.status === "held") {
@@ -573,6 +594,15 @@ function memory(ctx: CliContext, args: readonly string[]): Promise<ExitCode> {
     out: ctx.out,
     err: ctx.err,
   });
+}
+
+/**
+ * `quarantine add`, `quarantine remove` and `quarantine list`: changes or prints the list of the
+ * items the crew must not take, `.nightshift/quarantine.json` in the checkout. It needs no
+ * credential, no configuration and no lock; a running supervisor reads the list at its next run.
+ */
+function quarantine(ctx: CliContext, args: readonly string[]): ExitCode {
+  return runQuarantineCommand({ args, path: quarantinePathOf(ctx), out: ctx.out, err: ctx.err });
 }
 
 /**
@@ -789,6 +819,27 @@ const COMMANDS = new Map<string, Command>([
         },
       ],
       example: `memory prune ${OLDER_THAN_FLAG} 90 ${DRY_RUN_FLAG}`,
+    }),
+  ],
+  [
+    "quarantine",
+    command({
+      run: quarantine,
+      operands: true,
+      summary: "keep items away from the crew: add one, remove one or list them",
+      synopsis: [
+        `quarantine add <item-id> ${REASON_FLAG} <text>`,
+        "quarantine remove <item-id>",
+        "quarantine list",
+      ],
+      options: [
+        {
+          name: REASON_FLAG,
+          value: "<text>",
+          description: "why the crew must not take the item; add requires it",
+        },
+      ],
+      example: `quarantine add github-issue-73 ${REASON_FLAG} "waits for a decision"`,
     }),
   ],
   [

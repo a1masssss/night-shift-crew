@@ -80,6 +80,8 @@ npm run nightshift -- dashboard --port 8080   # serve the run status as a page o
 npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write a run log as one HTML timeline page
 npm run nightshift -- memory list   # list the lessons the crew keeps (--tag <t>: one tag; --json: as one JSON array)
 npm run nightshift -- memory prune --older-than 90   # remove the lessons older than 90 days (--dry-run: only print them)
+npm run nightshift -- quarantine add github-issue-73 --reason "waits for a decision"   # keep an item away from the crew
+npm run nightshift -- quarantine list   # print the quarantined items (quarantine remove <item-id>: take one off the list)
 npm run nightshift -- cleanup-branches --dry-run   # print the remote night/ branches it would delete (without the flag: delete them)
 npm run --silent nightshift -- completion bash   # print the completion script of bash, or of zsh
 ```
@@ -106,6 +108,8 @@ NIGHTSHIFT_CONFIG=configs/widgets.json npm run nightshift -- start
 `timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it writes nothing and exits with 2, printing the usage, when the log or `--out` is not named, and with 1 when the log cannot be read.
 
 `memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 2, printing the usage, when the subcommand or a flag is wrong.
+
+`quarantine add <item-id> --reason <text>` puts an item on the list of the ones the crew must not take, `quarantine remove <item-id>` takes it off, and `quarantine list` prints the list, one line per item with its id, a tab and its reason, or `No quarantined items.`. The list is `.nightshift/quarantine.json`; see [Keeping an item away from the crew](#keeping-an-item-away-from-the-crew). The three need no credential and no configuration. They exit with 1 and leave the file as it was when the line is wrong (the usage is printed), when the item is already on the list or is not on it, and when the file cannot be read.
 
 `cleanup-branches` deletes the remote `night/` branches that stayed behind on the target repository: the ones that have a pull request and none that is open, merged or closed alike. A branch with an open pull request is kept, since GitHub closes a pull request whose branch is deleted, and so is a branch without a pull request. It prints one line per branch, in the order of the names: `deleted`, `already gone`, `kept` with the reason, or `failed` with the reason. `--dry-run` only reads and prints `would delete` for each branch it would delete. It needs `GITHUB_TOKEN` and no running supervisor, touches nothing local, and exits with 1 only when a delete failed or the branches could not be read.
 
@@ -261,6 +265,23 @@ rm .nightshift/PAUSE       # resume
 - **The hold is in the run log**: `run.paused` once when it begins and `run.unpaused` once when the file is gone, with the `heartbeat` every 60 seconds in between. The supervisor looks for the file every 5 seconds, and scans the backlog again before it takes the next item.
 - **The end time and a stop still apply.** A hold that ends at the end time or on SIGTERM logs no `run.unpaused`, and a supervisor started again with the file still there logs a new `run.paused`.
 
+### Keeping an item away from the crew
+
+To keep the crew off a work item, such as an issue that waits for a decision, put it on the quarantine list of the crew's checkout by its id, the one `scout` and `start --dry-run` print:
+
+```sh
+npm run nightshift -- quarantine add github-issue-73 --reason "waits for a decision"
+npm run nightshift -- quarantine list
+npm run nightshift -- quarantine remove github-issue-73
+```
+
+- **The list is `.nightshift/quarantine.json`**: a JSON array of `{ "id": "...", "reason": "..." }`, sorted by id and replaced in one step at every change. No file means no quarantined item. `.nightshift/` is git-ignored, so the list is not committed.
+- **The id is matched exactly.** No pattern, and upper and lower case differ.
+- **The supervisor reads the list when a run starts**, not during it: an item added while a shift is running is skipped from the next run on.
+- **A quarantined item is never taken.** It gets no ledger entry and counts as neither done nor failed; an item that was in flight when it was quarantined keeps its checkpoint and goes on once it is off the list. `start --dry-run` leaves the quarantined items out too.
+- **The morning report names what was skipped**, in a `Skipped` section with the reason of each item, when a quarantined item was in the backlog of the night.
+- **A list that cannot be read stops the start.** `start` exits with 1 and names the file before it takes the lock or an item: the crew does not guess which items it must leave alone. Fix or delete the file and start again.
+
 ### One supervisor per checkout
 
 Two supervisors on one checkout would write the same ledger, so `start` takes a lock first: `.nightshift/supervisor.lock`, which holds its pid and its start time.
@@ -273,7 +294,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard`, `timeline`, `cleanup-branches` and `completion` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard`, `timeline`, `memory`, `quarantine`, `cleanup-branches` and `completion` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ### Exit codes
 
@@ -282,7 +303,7 @@ Every command ends with one of these codes. They are defined once, in `src/exit-
 | Code | Name | Meaning |
 | --- | --- | --- |
 | 0 | `OK` | The command did what it was asked. For `start` that includes a shift that reached its end time and one that was asked to stop by SIGTERM or SIGINT and finished its step in flight. |
-| 1 | `FAILURE` | The command ran and failed: a scout source that failed, a `doctor` check that failed, a run log that is corrupt or cannot be read, a port that is taken, or any error without a code of its own. |
+| 1 | `FAILURE` | The command ran and failed: a scout source that failed, a `doctor` check that failed, a run log that is corrupt or cannot be read, a port that is taken, a quarantine list that cannot be read, any failure of `quarantine` (a line that is wrong included), or any error without a code of its own. |
 | 2 | `USAGE` | An unknown command, or arguments that are missing or wrong. The usage is printed on standard error and nothing is done. |
 | 78 | `CONFIG` | The configuration file is missing or invalid, or a credential the command needs is missing or cannot be used. A restart cannot fix that. |
 | 75 | `LOCK_HELD` | `start` alone: another supervisor holds the lock of the checkout, or the lock file cannot be read. Nothing was touched. |
@@ -307,6 +328,7 @@ It is the proof of an unattended run: a `heartbeat` every 60 seconds shows the p
 - Headline: items merged, failed and left for a human; hours worked; restarts survived.
 - Per merged item: title, pull request, what changed, the gate result.
 - Needs a human, and failed: each item with the reason and the last error.
+- Skipped, only when a quarantined item was in the backlog of the night: each such item with its reason.
 - Flaky checks, only when the shift saw any: each local check or GitHub check that failed and then passed on the same commit, with where it ran, the commit and the item.
 - Quality trend: open SonarQube issues and coverage at the start and at the end of the shift.
 - Step durations: the median and the p95 duration of each step of the shift, without the time the process was down, with `slow` beside a step whose p95 is more than three times its median.
@@ -382,6 +404,7 @@ Every key is always present, in the order above, and the same facts give the sam
 .nightshift/
   run.json              the run the supervisor is on
   PAUSE                 yours to create and remove: while it is there, no item starts
+  quarantine.json       the items the crew must not take, each with its reason; written by quarantine
   supervisor.lock       the pid and the start time of the running supervisor; gone after a clean exit
   ledger.jsonl          one line per finished item
   checkpoints/          the latest workflow checkpoint of each item in flight

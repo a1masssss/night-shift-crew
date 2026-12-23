@@ -62,7 +62,12 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
   "run.finished": { ...SUPERVISOR, detail: { items: 4, reportError: "SonarQube answered 503" } },
   "backlog.scanned": {
     role: "scout",
-    detail: { items: 4, pending: 2, failures: [{ source: "sonar", error: "401" }] },
+    detail: {
+      items: 4,
+      pending: 2,
+      skipped: [{ id: "github-issue-73", reason: "Waits for a decision" }],
+      failures: [{ source: "sonar", error: "401" }],
+    },
   },
   "log.publish.failed": { ...SUPERVISOR, detail: { error: "The push was rejected" } },
   "worktree.cleanup.failed": { ...SUPERVISOR, item: ITEM, detail: { error: "Not a worktree" } },
@@ -218,6 +223,10 @@ const BAD_LINES: readonly (readonly [string, string])[] = [
   [
     sample("backlog.scanned", { detail: { items: 1, pending: 1, failures: {} } }),
     "detail.failures is not an array",
+  ],
+  [
+    sample("backlog.scanned", { detail: { items: 1, pending: 0, skipped: "todo-1" } }),
+    "detail.skipped is not an array",
   ],
   [sample("item.finished", { detail: { outcome: "merged", pr: 7 } }), "detail.pr is not a string"],
   [sample("pr.summary.failed", { detail: { pr: 7 } }), "detail.error is missing"],

@@ -3,6 +3,7 @@ import { durationsOf, formatDuration, itemDurations, totalDuration } from "./dur
 import { flakyOf, shortSha } from "./flaky.ts";
 import type { BacklogItem } from "./item.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
+import { type QuarantineEntry, skippedItems } from "./quarantine.ts";
 import { isRestart, type Restart, restartLine, restartTimeline } from "./restarts.ts";
 import type { RunEvent, RunLogEntry } from "./runlog.ts";
 import type { RunState } from "./runstate.ts";
@@ -97,7 +98,13 @@ export interface ReportFacts {
    * log: one line of the report each, with no line twice, in the order of `localeCompare`.
    */
   readonly flakyChecks: readonly string[];
-  /** The first items waiting in the backlog, and how many wait in all. */
+  /**
+   * The quarantined items the scans of the shift left out, from the `backlog.scanned` lines of the
+   * log: each once with its reason, in the order of the ids. A skipped item is neither merged nor
+   * failed nor waiting, and one that finished in this run all the same is not among them.
+   */
+  readonly skipped: readonly QuarantineEntry[];
+  /** The first items waiting in the backlog that were not skipped, and how many wait in all. */
   readonly pending: readonly BacklogItem[];
   readonly pendingTotal: number;
 }
@@ -229,6 +236,15 @@ export function flakyLines(entries: readonly RunLogEntry[]): string[] {
   return [...new Set(entries.flatMap(flakyLine))].sort((a, b) => a.localeCompare(b));
 }
 
+/** The backlog items that wait for the next shift: the pending ones the shift did not skip. */
+function waiting(
+  pending: readonly BacklogItem[],
+  skipped: readonly QuarantineEntry[],
+): BacklogItem[] {
+  const ids = new Set(skipped.map((item) => item.id));
+  return pending.filter((item) => !ids.has(item.id));
+}
+
 /** Gathers the facts of a report. The items are the ones that finished since the run started. */
 export function collectFacts(input: ReportInput): ReportFacts {
   const { run, entries } = input;
@@ -245,6 +261,9 @@ export function collectFacts(input: ReportInput): ReportFacts {
     input.usageOf ?? (() => NO_USAGE),
   );
   const timeline = restartTimeline(entries);
+  const done = new Set(finished.map((entry) => entry.item));
+  const skipped = skippedItems(entries).filter((item) => !done.has(item.id));
+  const pending = waiting(input.pending, skipped);
   return {
     date: reportDate(run),
     runId: run.runId,
@@ -264,8 +283,9 @@ export function collectFacts(input: ReportInput): ReportFacts {
     quality: qualityTrend(input),
     stepDurations: stepStats(entries),
     flakyChecks: flakyLines(entries),
-    pending: input.pending.slice(0, PENDING_LISTED),
-    pendingTotal: input.pending.length,
+    skipped,
+    pending: pending.slice(0, PENDING_LISTED),
+    pendingTotal: pending.length,
   };
 }
 
@@ -410,6 +430,18 @@ function flakySection(lines: readonly string[]): string[] {
   return [["## Flaky checks", "", ...lines].join("\n")];
 }
 
+/** A skipped item on one line: its id, and its reason when the list states one. */
+function skippedLine(item: QuarantineEntry): string {
+  const reason = stated(item.reason);
+  return reason === undefined ? `- \`${item.id}\`` : `- \`${item.id}\`: ${reason}`;
+}
+
+/** The quarantined items the shift left out, one line each; no section for a shift without one. */
+function skippedSection(skipped: readonly QuarantineEntry[]): string[] {
+  if (skipped.length === 0) return [];
+  return [["## Skipped", "", ...skipped.map(skippedLine)].join("\n")];
+}
+
 function shown(value: number | undefined, unit = ""): string {
   return value === undefined ? "n/a" : `${Math.round(value * 10) / 10}${unit}`;
 }
@@ -443,6 +475,7 @@ export function renderFacts(facts: ReportFacts): string {
     section("Merged", merged, "Nothing was merged."),
     section("Needs a human", unfinished(facts.needsHuman), "Nothing was left for a human."),
     section("Failed", unfinished(facts.failed), "Nothing failed."),
+    ...skippedSection(facts.skipped),
     ...flakySection(facts.flakyChecks),
     qualityTable(facts.quality),
     stepDurationsSection(facts.stepDurations),

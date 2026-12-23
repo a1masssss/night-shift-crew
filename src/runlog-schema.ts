@@ -100,9 +100,11 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   // Named by the specification; an unattended crew has no code that writes it.
   "human.input.requested": { required: [], detail: {} },
   "run.finished": { required: OF_THE_RUN, detail: { items: "number", reportError: "string?" } },
+  // `skipped` when the scan left quarantined items out: each with its `id` and its `reason`. They
+  // are not among the `pending`; a line of an older log has no `skipped`.
   "backlog.scanned": {
     required: OF_THE_RUN,
-    detail: { items: "number", pending: "number", failures: "array?" },
+    detail: { items: "number", pending: "number", skipped: "array?", failures: "array?" },
   },
   "log.publish.failed": FAILURE,
   // With the item whose worktree stayed behind, when it is the one of an item that just ended.

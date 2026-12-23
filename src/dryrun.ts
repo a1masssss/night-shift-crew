@@ -1,7 +1,7 @@
 import type { BacklogItem } from "./item.ts";
 import type { Ledger } from "./ledger.ts";
 import type { SourceFailure } from "./scout/scout.ts";
-import { type BacklogSource, pendingItems } from "./supervisor.ts";
+import { type BacklogSource, pendingItems, withoutQuarantined } from "./supervisor.ts";
 
 /** What a dry run prints when the crew would take no item. */
 export const NOTHING_TO_TAKE = "Nothing to take: no backlog item is left for the crew.";
@@ -25,10 +25,16 @@ export interface DryRun {
 }
 
 /**
- * Scans the backlog once and lists what `start` would take, in its order. It only reads: the
- * ledger is asked what is finished, and nothing is run, logged or recorded.
+ * Scans the backlog once and lists what `start` would take, in its order: the items that are
+ * neither in the ledger nor among the quarantined ids. It only reads: the ledger is asked what is
+ * finished, and nothing is run, logged or recorded.
  */
-export async function dryRun(scout: BacklogSource, ledger: Pick<Ledger, "has">): Promise<DryRun> {
+export async function dryRun(
+  scout: BacklogSource,
+  ledger: Pick<Ledger, "has">,
+  quarantined: Pick<ReadonlySet<string>, "has"> = new Set(),
+): Promise<DryRun> {
   const backlog = await scout.backlog();
-  return { lines: formatDryRun(pendingItems(backlog, ledger)), failures: backlog.failures };
+  const taken = withoutQuarantined(pendingItems(backlog, ledger), quarantined);
+  return { lines: formatDryRun(taken), failures: backlog.failures };
 }
