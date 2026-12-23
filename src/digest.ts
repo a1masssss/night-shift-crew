@@ -217,13 +217,13 @@ function cell(value: string | number): string {
 }
 
 function row(cells: readonly (string | number)[]): string {
-  return `| ${cells.map(cell).join(" | ")} |`;
+  return `| ${cells.map((value) => cell(value)).join(" | ")} |`;
 }
 
 /** A table of at least one row; no line at all without one, so the section says there is none. */
 function table(head: readonly string[], rows: readonly (readonly (string | number)[])[]): string[] {
   if (rows.length === 0) return [];
-  return [row(head), row(head.map(() => "---")), ...rows.map(row)];
+  return [row(head), row(head.map(() => "---")), ...rows.map((cells) => row(cells))];
 }
 
 function section(title: string, body: readonly string[], none: string): string {
@@ -267,12 +267,13 @@ export function renderDigest(digest: Digest): string {
     work.failed,
     work.needsHuman,
   ]);
+  const reasons = digest.reasons.map((group) => reasonLine(group));
   const steps = digest.slowestSteps.map((step, index) => stepLine(step, index + 1));
   const parts = [
     `# Night shift digest ${digest.date}`,
     `The last ${plural(digest.days, "day")}, from ${digest.from} to ${digest.to}.`,
     section("Merges per night", table(["Night", ...outcomes], nightRows(digest.nights)), NO_NIGHTS),
-    section("Give-up reasons", digest.reasons.map(reasonLine), NO_REASONS),
+    section("Give-up reasons", reasons, NO_REASONS),
     section("Slowest steps", steps, NO_STEPS),
     section(
       "Sources that produced the most work",
