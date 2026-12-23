@@ -121,6 +121,13 @@ export class CrewMemory {
     return true;
   }
 
+  /** Removes the lesson with this id. True when it was kept and is gone; no other record is touched. */
+  async forget(id: string): Promise<boolean> {
+    const kept = await this.lessons();
+    if (!kept.some((record) => record.id === id)) return false;
+    return this.store.delete(id);
+  }
+
   /** Keeps the lesson of an item, when it has one. */
   async learn(learned: Learned): Promise<void> {
     const lesson = lessonOf(learned);

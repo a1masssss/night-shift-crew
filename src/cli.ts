@@ -1,5 +1,6 @@
 import { join, relative, resolve } from "node:path";
 import { CheckpointStore } from "./checkpoint.ts";
+import { DRY_RUN_FLAG, JSON_FLAG } from "./cli-flags.ts";
 import {
   ConfigError,
   DEFAULT_CONFIG_PATH,
@@ -28,10 +29,13 @@ import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
+import { CrewMemory } from "./memory.ts";
+import { OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
 import { createNotifier, type NotifyFetch, type RunNotifier } from "./notify.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
+import { PLANNER_AGENT_ID } from "./roles/planner.ts";
 import { type IntervalTimers, type RunLog, readRunLog } from "./runlog.ts";
 import { finishRun, type OpenedRun, openRun, type RunState, RunStateStore } from "./runstate.ts";
 import { createScout, type SourceFailure } from "./scout/scout.ts";
@@ -70,11 +74,7 @@ export const EXIT_LOCKED = 75;
 /** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
 export const EXIT_CONFIG = 78;
 
-/** The flag of `status` and `history` that prints JSON in place of the text. */
-export const JSON_FLAG = "--json";
-
-/** The flag of `start` that prints the items it would take and exits, changing nothing. */
-export const DRY_RUN_FLAG = "--dry-run";
+export { DRY_RUN_FLAG, JSON_FLAG };
 
 export const USAGE = [
   "Usage: npm run nightshift -- <command>",
@@ -89,6 +89,8 @@ export const USAGE = [
   "  verify-log <file>  check every line of a run log against the schema",
   "  dashboard --port <n>  serve the run status on 127.0.0.1, changing nothing",
   `  timeline <run-log> ${OUT_FLAG} <file.html>  write a run log as one HTML timeline page`,
+  `  memory list [${TAG_FLAG} <t>] [${JSON_FLAG}]  list the lessons the crew keeps, oldest first`,
+  `  memory prune ${OLDER_THAN_FLAG} <days> [${DRY_RUN_FLAG}]  remove the lessons older than that`,
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -513,6 +515,21 @@ function timeline(ctx: CliContext, args: readonly string[]): number {
   return runTimeline({ args, cwd: ctx.cwd, out: ctx.out, err: ctx.err });
 }
 
+/**
+ * `memory list` and `memory prune`: lists the lessons the Planner recalls, or removes the old
+ * ones, in the memory of the checkout. It needs no credential and no configuration.
+ */
+function memory(ctx: CliContext, args: readonly string[]): Promise<number> {
+  const dir = statePaths(stateDirOf(ctx)).memory;
+  return runMemoryCommand({
+    args,
+    memory: new CrewMemory({ dir, agentId: PLANNER_AGENT_ID }),
+    now: ctx.now,
+    out: ctx.out,
+    err: ctx.err,
+  });
+}
+
 /** A command and what may follow its name. */
 interface Command {
   readonly run: (ctx: CliContext, args: readonly string[]) => number | Promise<number>;
@@ -536,6 +553,7 @@ const COMMANDS = new Map<string, Command>([
   ["verify-log", { run: verifyLog, operands: true }],
   ["dashboard", { run: dashboard, operands: true }],
   ["timeline", { run: timeline, operands: true }],
+  ["memory", { run: memory, operands: true }],
 ]);
 
 const HELP = ["help", "--help", "-h"];

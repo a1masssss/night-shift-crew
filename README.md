@@ -77,6 +77,8 @@ npm run nightshift -- history   # list the past runs, one line each (--json: as 
 npm run nightshift -- verify-log runs/<run-id>.jsonl   # check every line of a run log against the schema
 npm run nightshift -- dashboard --port 8080   # serve the run status as a page on 127.0.0.1
 npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write a run log as one HTML timeline page
+npm run nightshift -- memory list   # list the lessons the crew keeps (--tag <t>: one tag; --json: as one JSON array)
+npm run nightshift -- memory prune --older-than 90   # remove the lessons older than 90 days (--dry-run: only print them)
 ```
 
 `status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
@@ -90,6 +92,8 @@ npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write
 `verify-log <file>` checks every line of a run log against the schema in `src/runlog-schema.ts`: the event is a known one, its required fields are there, and they and the fields of its `detail` have the right types. It prints the first 10 bad lines as `line <n>: <reason>`, then how many there are in all, and exits with 1; it also exits with 1 when the file is not named or cannot be read. Fields the schema does not name are allowed. It only reads and needs no credential.
 
 `timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it exits with 1, writing nothing, when the log or `--out` is not named or the log cannot be read.
+
+`memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 1, printing the usage, when the subcommand or a flag is wrong.
 
 ### Status for other tools
 

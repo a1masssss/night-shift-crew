@@ -23,6 +23,7 @@ import { DASHBOARD_USAGE } from "../src/dashboard.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
+import { MEMORY_USAGE } from "../src/memory-command.ts";
 import { RunLog, readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
 import type { CommandResult, RunCommand } from "../src/worktree.ts";
@@ -32,6 +33,7 @@ import {
   fakeFetch,
   fakeServer,
   manualTimers,
+  memoryWith,
   tempDir,
 } from "./helpers.ts";
 
@@ -1111,6 +1113,53 @@ test("timeline writes a run log as one HTML page, without a run, a configuration
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
   assert.match(USAGE, /^ {2}timeline <run-log> --out <file\.html> /m);
+});
+
+test("memory lists and prunes the lessons of the checkout, without a configuration or a credential", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const kept = await memoryWith(t, statePaths(join(dir, ".nightshift")).memory, [
+    {
+      at: new Date(EVENING - 40 * 24 * HOUR).toISOString(),
+      content: "Run the formatter after a bump.\nnpm run format",
+    },
+    {
+      at: new Date(EVENING - HOUR).toISOString(),
+      content: "Name a test file after its module.",
+      tags: ["convention"],
+    },
+  ]);
+  const [old, recent] = await kept.lessons();
+
+  assert.equal(await main(["memory", "list", "--tag", "convention"], context), EXIT_OK);
+  assert.equal(out.length, 1);
+  assert.match(
+    String(out.splice(0)[0]),
+    new RegExp(`^${recent?.id} {2}[\\d-]{10} {2}lesson,convention {2}Name a test file after`),
+  );
+  assert.equal(await main(["memory", "list", JSON_FLAG], context), EXIT_OK);
+  assert.deepEqual(
+    JSON.parse(String(out.splice(0)[0])).map((row: { id: string }) => row.id),
+    [old?.id, recent?.id],
+  );
+
+  // The age of a lesson is measured from the clock of the command.
+  const prune = ["memory", "prune", "--older-than", "30"];
+  assert.equal(await main([...prune, DRY_RUN_FLAG], context), EXIT_OK);
+  assert.match(out.splice(0).join("\n"), /^Would remove {2}.*\nDry run: would remove 1 lesson /);
+  assert.equal((await kept.lessons()).length, 2);
+  assert.equal(await main(prune, context), EXIT_OK);
+  assert.match(out.splice(0).join("\n"), /^Removed {2}.*\nRemoved 1 lesson older than 30 days\.$/);
+  assert.deepEqual(await kept.lessons(), [recent]);
+  assert.deepEqual(err, []);
+
+  // Without a subcommand or with a bad one nothing is printed but the usage, and the exit code is 1.
+  assert.equal(await main(["memory"], context), EXIT_FAILED);
+  assert.equal(await main(["memory", "prune"], context), EXIT_FAILED);
+  assert.deepEqual(err, [MEMORY_USAGE, MEMORY_USAGE]);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.match(USAGE, /^ {2}memory list \[--tag <t>\] \[--json\] /m);
+  assert.match(USAGE, /^ {2}memory prune --older-than <days> \[--dry-run\] /m);
 });
 
 /** Every file under a directory with its text, to show that a command wrote nothing. */
