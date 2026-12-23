@@ -253,6 +253,16 @@ test("what an item taught is kept under the state directory", async (t) => {
     String(lesson?.content),
     /was left for a human after 3 revise rounds: npm run check failed/,
   );
+  // The supervisor keeps the lesson of a flaky check in the same memory, once for its key.
+  const flaky = {
+    key: "flaky:local:verify:abc1234",
+    content: "c",
+    tags: ["lesson"],
+    importance: 0.7,
+  };
+  assert.equal(await crew.remember(flaky), true);
+  assert.equal(await crew.remember(flaky), false);
+  assert.equal((await memory.lessons()).length, 2);
 });
 
 test("a crew gives an item up once its time in the run log is past limits.itemMinutes", async (t) => {

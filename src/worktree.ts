@@ -49,6 +49,11 @@ export interface CheckResult {
   readonly passed: boolean;
   /** The end of the check's output, enough to act on. */
   readonly output: string;
+  /**
+   * The commit the checks ran on: the head of the worktree, when git knew of no change besides it
+   * as they started. Left out for a worktree with changes, and when git could not tell.
+   */
+  readonly sha?: string;
 }
 
 /** What the workflow needs from git and the local checks; tests pass a fake. */
@@ -262,12 +267,31 @@ export class GitWorkspace implements Workspace {
   }
 
   async check(worktree: string): Promise<CheckResult> {
+    // Before the checks, which may leave files of their own behind: what they ran on is named.
+    const sha = await this.#cleanHead(worktree);
     const [command = "npm", ...args] = this.#options.checkCommand ?? DEFAULT_CHECK_COMMAND;
     const result = await this.#options.run(command, args, {
       cwd: worktree,
       timeoutMs: this.#options.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
     });
-    return { passed: result.exitCode === 0, output: outputTail(result) };
+    return {
+      passed: result.exitCode === 0,
+      output: outputTail(result),
+      ...(sha === undefined ? {} : { sha }),
+    };
+  }
+
+  /**
+   * The commit a worktree is at, when it is clean: `git status --porcelain` names no file, changed
+   * or untracked. Undefined for a worktree with changes, whose state no commit names, and when git
+   * cannot say.
+   */
+  async #cleanHead(worktree: string): Promise<string | undefined> {
+    const status = await this.#git(["status", "--porcelain"], worktree);
+    if (status.exitCode !== 0 || status.stdout.trim() !== "") return undefined;
+    const head = await this.#git(["rev-parse", "HEAD"], worktree);
+    const sha = head.stdout.trim();
+    return head.exitCode === 0 && sha !== "" ? sha : undefined;
   }
 
   /**

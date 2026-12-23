@@ -5,6 +5,7 @@ import type { BacklogItem } from "../src/item.ts";
 import type { LedgerEntry, LedgerOutcome } from "../src/ledger.ts";
 import {
   collectFacts,
+  flakyLines,
   headlineNumbers,
   isReading,
   nextFromBacklog,
@@ -177,9 +178,57 @@ test("the facts are the items of this run, its restarts and the quality at both 
     needsHuman: [STUCK],
     quality: { start: { issues: 12, coverage: 81.44 }, end: { issues: 9, coverage: 83 } },
     stepDurations: [],
+    flakyChecks: [],
     pending: pending(2),
     pendingTotal: 2,
   });
+});
+
+/** The `check.flaky` line of an item, `minutes` after the start of the run. */
+function flaky(minutes: number, item: string, detail: RunLogEntry["detail"]): RunLogEntry {
+  return { ...logged(minutes, "check.flaky", detail), item };
+}
+
+test("the report lists the flaky checks of the shift, each once and in the order of their text", () => {
+  const lint = { check: "lint", source: "github", sha: "abc1234def5678" };
+  const entries = [
+    ...ENTRIES,
+    flaky(31, "todo-9", { check: "verify", source: "local", sha: "fffffff0000000" }),
+    flaky(32, "sonar-1", { check: "Zeta\nscan", source: "github", sha: "abc1234def5678" }),
+    flaky(33, "sonar-1", lint),
+    // The same check on the same commit for the same item, logged again: one line.
+    flaky(34, "sonar-1", lint),
+    // The same check on the same commit for another item is another line.
+    flaky(35, "todo-9", lint),
+    // Lines that name no check, or no item, are left out.
+    flaky(36, "sonar-1", { check: "lint" }),
+    logged(37, "check.flaky", lint),
+  ];
+
+  const facts = collectFacts({ ...INPUT, entries });
+
+  // By `localeCompare`, which puts `lint` before `Zeta`: a bare sort would put `Zeta` first.
+  assert.deepEqual(facts.flakyChecks, [
+    "- `lint` (github) on `abc1234`, item `sonar-1`",
+    "- `lint` (github) on `abc1234`, item `todo-9`",
+    "- `verify` (local) on `fffffff`, item `todo-9`",
+    "- `Zeta scan` (github) on `abc1234`, item `sonar-1`",
+  ]);
+  assert.deepEqual(flakyLines(entries), facts.flakyChecks);
+  // After the items, before the quality of the project.
+  const section = ["", "## Flaky checks", facts.flakyChecks.join("\n"), "## Quality trend"];
+  const rendered = renderFacts(facts);
+  assert.ok(rendered.includes(section.join("\n\n")), rendered);
+  assert.ok(rendered.indexOf("## Failed") < rendered.indexOf("## Flaky checks"), rendered);
+});
+
+test("a shift without a flaky check has no section for them", () => {
+  const facts = collectFacts(INPUT);
+
+  assert.deepEqual(facts.flakyChecks, []);
+  assert.deepEqual(flakyLines([]), []);
+  assert.doesNotMatch(renderFacts(facts), /Flaky checks/);
+  assert.doesNotMatch(renderReport(facts), /Flaky checks/);
 });
 
 test("without a reading now the last one logged for a report is the end of the shift", () => {

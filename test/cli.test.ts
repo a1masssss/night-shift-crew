@@ -140,6 +140,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
       },
       issueComment: async () => {},
       deleteBranch: async (item) => void deleted.push(item.id),
+      remember: async () => true,
       dispose: () => {
         disposed += 1;
       },

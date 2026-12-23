@@ -103,6 +103,15 @@ A `step.finished` carries the step, its status and `durationMs`, the time the st
 
 A `heartbeat` has `beat`, its number in the process, and the item and the step in flight when there are any. During the sleep before a rescan of an empty backlog its `detail` also has `nextScanAt`, the time that sleep ends as an ISO 8601 UTC timestamp: the clock when the sleep began plus the sleep chosen, and never later than the end time. A sleep that lasts to the end time, or into the last start minutes, is followed by no scan.
 
+The `step.finished` of the `verify` step carries `passed`, what the local checks said, and `sha`, the commit they ran on: the head of the worktree when `git status --porcelain` named no file, changed or untracked, just before the checks started. A worktree with changes has no `sha`, and neither has one git could not read. A `gate.passed` and a `gate.failed` carry `sha`, the commit the verdict was measured on (the one SonarQube analysed, or else the one commit the check runs name), and `checks`, the GitHub checks of that reading, each with its `name`, its `state` (`passed`, `failed` or `pending`) and its own `sha`: the `head_sha` of the check run, or the `sha` of the combined status for a commit status, and never the head of the local branch. All of these are optional in the schema: the lines of an older log have none.
+
+A `check.flaky` is the supervisor's (`src/flaky.ts`): a local check or a GitHub check failed and then passed on the same commit while the crew worked on one item. Its `detail` has `check`, the name of the check (`verify` for the local checks, the name of the check run or the context of the commit status on GitHub), `source`, `local` or `github`, and `sha`, the commit both results name.
+
+- Each time the workflow run of an item returns, finished, drained or thrown, the supervisor reads the `verify` and gate lines of that item in the run log, in order. A fail and a later pass of the same check, from the same source and on the same `sha`, is a flaky check. A result without a `sha`, a check that is pending or whose state is not known, a pass before a fail, two commits, and a local check against a GitHub check of the same name are none. Checks that share a name and a commit in one reading of the gate count as one result, failed when one of them failed.
+- One `check.flaky` is logged for each item, check, source and commit: a check the log holds a line of is not logged again, so a restart writes no second one. Results are matched within one item and one run log, never across nights.
+- Before the line is written the lesson of the check is kept in the memory (see Memory). A memory that fails is logged as `notify.failed` with the kind `flaky-lesson` and changes nothing for the item, the run or its exit code; the `check.flaky` is written all the same.
+- The crew only observes: no check is run again for this, and no verdict of `verify` or of the gate changes.
+
 A `budget.exhausted` is the supervisor's, once per run, when the Tirion runs of the shift are used up. Its `detail` has `runs`, the `tirion.started` lines in the log at that moment, and `limit`, the `limits.shiftTirionRuns` it was measured against.
 
 A `run.winding_down` is the supervisor's, once per run, when the last minutes before the end time begin and no new item is taken any more. Its `detail` has `lastStartMinutes`, the `limits.lastStartMinutes` the window was measured with. A run with that limit at 0 has none.
@@ -119,6 +128,7 @@ The log is the proof of an unattended run: heartbeats show the process was alive
 - Needs a human: each item with the time taken, the Tirion usage, the reason and the last error.
 - Time taken is the wall time from `item.started` to `item.finished` in the run log, without the time the process was down between a kill and its `run.resumed`.
 - Tirion usage is the number of Tirion runs and their input and output tokens, summed over the result files under `.nightshift/tirion/<item-id>/` (`usage.turn` of each `*.result.json`). The usage of the shift is the sum over the items in the report. A result file that is missing its tokens or cannot be read is left out of the sums and noted on the line.
+- Flaky checks, after the items and only when the run log has a `check.flaky`: one line for each, with the name of the check, where it ran (`local` or `github`), the first seven characters of the commit and the item. A line is listed once, and the lines are in the order of their text (`localeCompare`). The list is not part of `reports/<date>.json`.
 - Quality trend: Sonar issue count and coverage at start and end of the shift.
 - Step durations (`src/step-durations.ts`): a table with one row per step name of the shift's run log, in the order the names first appear in it, with the columns Step, Runs, Median, p95 and Slow. A run is one `step.started` of an item and the next `step.finished` of that item with the same step, whatever its status; step names are grouped as the log has them. Its duration is the time between the two lines without the time the process was down in between: the log has no line for a kill, so the downtime runs from the last line before a `run.resumed` to that `run.resumed`. A step that never finished is no run, and neither is one that a kill cut off and the restart started again: only the run that finished is measured, from its own start. The median is the middle duration, or the mean of the two middle ones; the p95 is the duration at the nearest rank, position `ceil(0.95 × n)` counted from 1 in the sorted durations, so a step with one run has the same median and p95. The last column has the word `slow` when the p95 is more than three times the median, compared in milliseconds, and is empty otherwise: exactly three times is not slow. A step name without a finished run has no row, and a shift without any has the line `No step finished.` in place of the table. The table uses the run log of the shift alone, and is not part of `reports/<date>.json`.
 - What the crew would do next.
@@ -144,6 +154,8 @@ An item of the `github-issues` source that reaches the ledger as `needs-human` a
 The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.
 
 Repo conventions are recorded after a merge: the Gatekeeper agent is asked once for the general conventions the merged change followed, such as naming or test layout, and at most two per item are kept, each one line of at most 160 characters, tagged `convention`. A convention the memory already holds, compared without case, spacing and a last full stop, is not kept again. When the model or the memory fails, or the answer is not a JSON array of strings, nothing is kept and the item stays merged.
+
+A flaky check (`check.flaky` in the run log) is kept as a lesson tagged `flaky-check`, beside `lesson` and its source: its text names the check, where it ran, the commit it failed and then passed on, and the item the crew was working on. Its key is the source, the name and the commit, so the memory holds one lesson for a check on a commit however often it is seen.
 
 ## Configuration
 
@@ -224,6 +236,7 @@ src/
   similar-items.ts     the merged items with a title like a new item's, for the Planner
   runlog.ts            JSONL run log and heartbeat
   runlog-schema.ts     the events of the run log and the check of one line
+  flaky.ts             the checks that failed and then passed on the same commit, from the run log
   notify.ts            the messages posted to the notification webhook
   issue-comment.ts     the comment on the GitHub issue of an item left for a human
   branches.ts          the delete of an item's remote branch, and cleanup-branches

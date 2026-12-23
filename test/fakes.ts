@@ -49,6 +49,8 @@ export type FakeRebase = RebaseResult | "fetch-failed";
 export interface WorldScript {
   readonly code?: readonly boolean[];
   readonly verify?: readonly boolean[];
+  /** The commit the fake local checks say they ran on, call by call as `verify` is; none when absent. */
+  readonly verifySha?: readonly (string | undefined)[];
   readonly gate?: readonly boolean[];
   readonly merge?: readonly boolean[];
   /**
@@ -207,7 +209,12 @@ export class FakeWorld {
     check: async (worktree) =>
       this.call("verify", { worktree }, (finished) => {
         const passed = this.#script.verify?.[finished] ?? true;
-        return { passed, output: passed ? "all checks passed" : `check failure ${finished + 1}` };
+        const sha = this.#script.verifySha?.[finished];
+        return {
+          passed,
+          output: passed ? "all checks passed" : `check failure ${finished + 1}`,
+          ...(sha === undefined ? {} : { sha }),
+        };
       }),
     changedFiles: async () => [...CHANGED_FILES],
     release: async (item) => {

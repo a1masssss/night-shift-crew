@@ -314,6 +314,7 @@ export async function checkChangedCoverage(
 export function withChangedCoverage(gate: GateResult, check: ChangedCoverageCheck): GateResult {
   if (check.passed) return gate;
   return {
+    ...gate,
     green: false,
     summary: `${gate.summary}; ${check.summary}`,
     findings: [gate.findings, check.findings].filter((part) => part !== "").join("\n\n"),

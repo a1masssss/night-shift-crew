@@ -3,6 +3,7 @@ import { type ChangedCoverageCheck, withChangedCoverage } from "./changed-covera
 import type { MergedChange } from "./conventions.ts";
 import { activeMinutes } from "./duration.ts";
 import { type FindingsCap, findingsForPrompt } from "./findings-cap.ts";
+import type { GateEvidence } from "./gate.ts";
 import { type BacklogItem, itemFromJson } from "./item.ts";
 import { isRecord } from "./jsonl.ts";
 import type { Ledger, LedgerEntry, LedgerOutcome, LedgerRecord } from "./ledger.ts";
@@ -21,7 +22,11 @@ export interface OpenedPullRequest extends PullRequestRef {
   readonly created: boolean;
 }
 
-export interface GateResult {
+/**
+ * A verdict of the gate. What it was measured on (`sha`, `checks`) is for the run log alone: the
+ * decision is `green`, and a Gatekeeper that names neither is believed all the same.
+ */
+export interface GateResult extends Partial<GateEvidence> {
   /**
    * True when the SonarQube quality gate and the GitHub checks passed and, in the result of the
    * `gate` step, the changed lines are covered as far as `limits.changedLinesCoverage` asks.
@@ -287,10 +292,17 @@ export async function codeStep(deps: TaskDeps, input: JsonObject): Promise<JsonO
   };
 }
 
-/** `verify`: the local checks in the worktree. */
+/**
+ * `verify`: the local checks in the worktree. Its output has `sha`, the commit they ran on, when
+ * the workspace names one: the `step.finished` of the step carries it to the run log.
+ */
 export async function verifyStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const result = await deps.workspace.check(text(record(input.code)?.worktree));
-  return { passed: result.passed, output: clip(result.output) };
+  return {
+    passed: result.passed,
+    output: clip(result.output),
+    ...(result.sha === undefined ? {} : { sha: result.sha }),
+  };
 }
 
 /** What a step said when it sent the item to `revise` itself; undefined when it did not. */
@@ -380,6 +392,17 @@ async function withCoverage(
 }
 
 /**
+ * What a verdict was measured on, as the `detail` of its run log line has it: the commit, and the
+ * GitHub checks with the commit of each. Nothing for a verdict that names neither.
+ */
+function measuredOn(gate: GateResult): JsonObject {
+  return {
+    ...(gate.sha === undefined ? {} : { sha: gate.sha }),
+    ...(gate.checks === undefined ? {} : { checks: gate.checks.map((check) => ({ ...check })) }),
+  };
+}
+
+/**
  * `gate`: the SonarQube quality gate and the GitHub checks of the pull request, then the coverage
  * of the lines the branch changed.
  */
@@ -394,7 +417,7 @@ export async function gateStep(deps: TaskDeps, input: JsonObject): Promise<JsonO
   deps.log?.(result.green ? "gate.passed" : "gate.failed", {
     item: item.id,
     role: "gatekeeper",
-    detail: { pr: pr.number, summary: result.summary },
+    detail: { pr: pr.number, summary: result.summary, ...measuredOn(result) },
   });
   return { green: result.green, summary: result.summary, findings: result.findings };
 }

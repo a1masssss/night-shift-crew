@@ -251,6 +251,30 @@ test("the checks of a commit are its check runs and its commit statuses", async 
   ]);
 });
 
+test("a check carries the commit GitHub names on it, not the one that was asked for", async () => {
+  const { github } = client({
+    "/check-runs": {
+      json: {
+        check_runs: [
+          // A run GitHub still lists from the commit before.
+          { name: "lint", status: "completed", conclusion: "failure", head_sha: "older00" },
+          { name: "scan", status: "queued", conclusion: null, head_sha: "abc1234" },
+        ],
+      },
+    },
+    "/status": {
+      json: { sha: "abc1234", statuses: [{ context: "sonar", state: "success" }] },
+    },
+  });
+
+  assert.deepEqual(await github.checks("abc1234"), [
+    { name: "lint", state: "failed", result: "failure", sha: "older00" },
+    { name: "scan", state: "pending", result: "queued", sha: "abc1234" },
+    // A commit status has no commit of its own: the combined status that lists it names one.
+    { name: "sonar", state: "passed", result: "success", sha: "abc1234" },
+  ]);
+});
+
 test("a commit with no checks has none", async () => {
   const { github } = client({ "/check-runs": { json: {} }, "/status": { json: {} } });
 

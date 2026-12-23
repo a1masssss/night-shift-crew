@@ -7,6 +7,7 @@ import { CheckpointStore } from "../src/checkpoint.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { type BacklogItem, itemToJson } from "../src/item.ts";
 import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
+import { FLAKY_TAG, type Lesson } from "../src/memory.ts";
 import { createNotifier, type RunNotifier } from "../src/notify.ts";
 import { PAUSE_POLL_INTERVAL_MS } from "../src/pause.ts";
 import { RunLog } from "../src/runlog.ts";
@@ -1475,6 +1476,235 @@ test("a branch delete that throws changes nothing for the run", async (t) => {
   assert.deepEqual(outcomes(thrown.ledger), outcomes(quiet.ledger));
   assert.deepEqual(thrown.events(), quiet.events());
   assert.deepEqual(thrown.calls, quiet.calls);
+});
+
+const SHA = "abc1234def5678";
+
+/** The `step.finished` of a `verify` step of an item, as the workflow logs it. */
+function logVerify(log: RunLog, id: string, passed: boolean, sha?: string): void {
+  log.append("step.finished", {
+    item: id,
+    role: "gatekeeper",
+    detail: { step: "verify", status: "succeeded", passed, ...(sha === undefined ? {} : { sha }) },
+  });
+}
+
+/** A verdict of the gate on an item whose one GitHub check, `lint`, was in that state on `SHA`. */
+function logGate(log: RunLog, id: string, state: "passed" | "failed"): void {
+  log.append(state === "passed" ? "gate.passed" : "gate.failed", {
+    item: id,
+    role: "gatekeeper",
+    detail: { pr: 7, summary: state, sha: SHA, checks: [{ name: "lint", state, sha: SHA }] },
+  });
+}
+
+/** The `check.flaky` lines of a log, without their time. */
+function flakyLogged(log: RunLog) {
+  return log
+    .entries()
+    .filter((line) => line.event === "check.flaky")
+    .map(({ item: id, role, detail }) => ({ item: id, role, detail }));
+}
+
+/** A supervisor that works on item `a` alone, whose workflow run logs what `during` does. */
+function setupChecked(
+  t: TestContext,
+  during: (log: RunLog) => void,
+  options: Partial<SupervisorOptions> = {},
+) {
+  const lessons: Lesson[] = [];
+  const fixture = setup(t, {
+    scans: [[A], []],
+    plays: {
+      a: worked(
+        () => fixture.log,
+        "a",
+        () => during(fixture.log),
+      ),
+    },
+    options: { remember: async (lesson) => void lessons.push(lesson), ...options },
+  });
+  return { ...fixture, lessons };
+}
+
+/** The local checks of item `a` fail and then pass on `SHA`. */
+function flakyVerify(log: RunLog): void {
+  logVerify(log, "a", false, SHA);
+  logVerify(log, "a", true, SHA);
+}
+
+const FLAKY_VERIFY = {
+  item: "a",
+  role: "supervisor",
+  detail: { check: "verify", source: "local", sha: SHA },
+};
+
+test("local checks that fail and then pass on the same commit are logged as flaky once, with one lesson", async (t) => {
+  const fixture = setupChecked(t, flakyVerify);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(flakyLogged(fixture.log), [FLAKY_VERIFY]);
+  assert.equal(fixture.lessons.length, 1);
+  const [lesson] = fixture.lessons;
+  assert.equal(FLAKY_TAG, "flaky-check");
+  assert.ok(lesson?.tags.includes(FLAKY_TAG));
+  assert.match(
+    String(lesson?.content),
+    /^The local check "verify" is flaky: .* on commit abc1234 /,
+  );
+  assert.equal(fixture.ledger.get("a")?.outcome, "merged");
+});
+
+test("a GitHub check that fails and then passes on the same commit is logged as flaky under its own name", async (t) => {
+  const fixture = setupChecked(t, (log) => {
+    logGate(log, "a", "failed");
+    logGate(log, "a", "passed");
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(flakyLogged(fixture.log), [
+    { ...FLAKY_VERIFY, detail: { check: "lint", source: "github", sha: SHA } },
+  ]);
+  assert.deepEqual(
+    fixture.lessons.map((lesson) => lesson.tags),
+    [["lesson", "flaky-check", "github"]],
+  );
+  assert.match(String(fixture.lessons[0]?.content), /^The GitHub check "lint" is flaky: /);
+});
+
+test("checks that changed with the commit, ran on a worktree with changes or went from pass to fail are not flaky", async (t) => {
+  const plays: Record<string, (log: RunLog) => void> = {
+    "another commit": (log) => {
+      logVerify(log, "a", false, SHA);
+      logVerify(log, "a", true, "9999999");
+    },
+    "a worktree with changes": (log) => {
+      logVerify(log, "a", false, SHA);
+      logVerify(log, "a", true);
+    },
+    "pass then fail": (log) => {
+      logVerify(log, "a", true, SHA);
+      logVerify(log, "a", false, SHA);
+    },
+    // A local check and a GitHub check are never matched with each other.
+    "another source": (log) => {
+      logVerify(log, "a", false, SHA);
+      logGate(log, "a", "passed");
+    },
+    "a log without check results": () => {},
+  };
+
+  for (const [name, during] of Object.entries(plays)) {
+    const fixture = setupChecked(t, during);
+
+    await fixture.supervisor.run();
+
+    assert.deepEqual(flakyLogged(fixture.log), [], name);
+    assert.deepEqual(fixture.lessons, [], name);
+    assert.equal(fixture.events().includes("notify.failed"), false, name);
+  }
+});
+
+test("a lesson store that throws is logged and changes nothing for the item or the run", async (t) => {
+  const quiet = setupChecked(t, flakyVerify);
+  const expected = await quiet.supervisor.run();
+  const thrown = setupChecked(t, flakyVerify, {
+    remember: () => Promise.reject(new Error("the memory is read-only")),
+  });
+
+  assert.deepEqual(await thrown.supervisor.run(), expected);
+  assert.deepEqual(thrown.ledger.get("a")?.outcome, quiet.ledger.get("a")?.outcome);
+  assert.deepEqual(thrown.calls, quiet.calls);
+  // The check is flaky whether its lesson was kept or not.
+  assert.deepEqual(flakyLogged(thrown.log), [FLAKY_VERIFY]);
+  const failures = thrown.log.entries().filter((line) => line.event === "notify.failed");
+  assert.deepEqual(
+    failures.map(({ item: id, role, detail }) => ({ item: id, role, detail })),
+    [
+      {
+        item: "a",
+        role: "supervisor",
+        detail: {
+          kind: "flaky-lesson",
+          error: "The lesson of the flaky local check verify was not kept: the memory is read-only",
+        },
+      },
+    ],
+  );
+  assert.equal(quiet.events().includes("notify.failed"), false);
+});
+
+test("without a lesson store a flaky check is logged all the same", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A], []],
+    plays: {
+      a: worked(
+        () => fixture.log,
+        "a",
+        () => flakyVerify(fixture.log),
+      ),
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(flakyLogged(fixture.log), [FLAKY_VERIFY]);
+});
+
+test("a check that failed before a restart and passes after it is flaky, and is not recorded a second time", async (t) => {
+  // The process before logged the fail and was killed; this one resumes the item, which passes.
+  const first = setupChecked(t, (log) => logVerify(log, "a", true, SHA), { resumed: true });
+  logVerify(first.log, "a", false, SHA);
+  saveCheckpoint(first.checkpoints, "a", itemToJson(A));
+
+  await first.supervisor.run();
+
+  assert.deepEqual(flakyLogged(first.log), [FLAKY_VERIFY]);
+  assert.equal(first.lessons.length, 1);
+
+  // A log that holds the `check.flaky` of the item already: nothing is written or kept again.
+  const second = setupChecked(t, flakyVerify);
+  second.log.append("check.flaky", FLAKY_VERIFY as never);
+
+  await second.supervisor.run();
+
+  assert.deepEqual(flakyLogged(second.log), [FLAKY_VERIFY]);
+  assert.deepEqual(second.lessons, []);
+});
+
+test("the flaky checks of an item that is drained or whose run throws are recorded too", async (t) => {
+  const lessons: Lesson[] = [];
+  const fixture = setup(t, {
+    // The run of `b` throws; `a` is drained, and taken up once more before the backlog is empty.
+    scans: [[B, A], [A], [A], []],
+    plays: {
+      a: () => {
+        flakyVerify(fixture.log);
+        return "interrupted";
+      },
+      b: () => {
+        logGate(fixture.log, "b", "failed");
+        logGate(fixture.log, "b", "passed");
+        throw new Error("the workflow broke");
+      },
+    },
+    options: { remember: async (lesson) => void lessons.push(lesson) },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["b", "a", "a"]);
+  // The check of the drained item stays recorded once, however often its run comes back.
+  assert.deepEqual(flakyLogged(fixture.log), [
+    { item: "b", role: "supervisor", detail: { check: "lint", source: "github", sha: SHA } },
+    FLAKY_VERIFY,
+  ]);
+  assert.equal(lessons.length, 2);
+  assert.equal(fixture.ledger.has("a"), false);
+  assert.equal(fixture.ledger.get("b")?.outcome, "failed");
 });
 
 test("a run without a publisher or a Reporter still finishes", async (t) => {

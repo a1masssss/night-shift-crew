@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CrewMemory, FLAKY_TAG, type Lesson, lessonOf, MEMORY_FILE } from "../src/memory.ts";
+import {
+  CrewMemory,
+  FLAKY_TAG,
+  flakyLesson,
+  type Lesson,
+  lessonOf,
+  MEMORY_FILE,
+} from "../src/memory.ts";
 import type { Learned } from "../src/steps.ts";
 import { ITEM } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
@@ -63,6 +70,28 @@ test("a gate that gave no verdict in time is kept as a flaky check", () => {
 
   assert.ok(lesson?.tags.includes(FLAKY_TAG));
   assert.doesNotMatch(String(lesson?.content), /How it was fixed/);
+});
+
+test("a flaky check teaches its name, where it ran and the commit, once for each check and commit", async (t) => {
+  const flaky = { check: "lint", source: "github", sha: "abc1234def5678" } as const;
+
+  const lesson = flakyLesson(flaky, ITEM);
+
+  assert.deepEqual(lesson, {
+    key: "flaky:github:lint:abc1234def5678",
+    content: [
+      'The GitHub check "lint" is flaky: it failed and then passed on commit abc1234 with nothing changed in between.',
+      'Seen on the todo item "Handle the empty list". A failure of this check alone does not show that a change is wrong.',
+    ].join("\n"),
+    tags: ["lesson", FLAKY_TAG, "github"],
+    importance: 0.7,
+  });
+  // The same check on the same commit is one lesson, whichever item it was seen on.
+  const memory = new CrewMemory({ dir: tempDir(t), agentId: "planner" });
+  assert.equal(await memory.remember(lesson), true);
+  assert.equal(await memory.remember(flakyLesson(flaky, { ...ITEM, id: "todo-2" })), false);
+  assert.equal(await memory.remember(flakyLesson({ ...flaky, source: "local" }, ITEM)), true);
+  assert.equal((await memory.lessons()).length, 2);
 });
 
 test("an item that needed no revision, or failed outright, teaches nothing", () => {

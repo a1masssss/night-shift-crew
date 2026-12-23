@@ -19,6 +19,8 @@ const REPO = resolve("/repo");
 const WORKTREES = join(REPO, ".nightshift", "worktrees");
 const WORKTREE = join(WORKTREES, "todo-1");
 
+const SHA = "abc1234def5678";
+
 const OK: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
 const FAIL: CommandResult = { exitCode: 128, stdout: "", stderr: "fatal: no" };
 
@@ -328,9 +330,45 @@ test("check runs npm run check in the worktree", async () => {
     "npm run check": { exitCode: 0, stdout: "ok\n", stderr: "" },
   });
 
+  // The fake git names no commit: the result has none.
   assert.deepEqual(await workspace.check(WORKTREE), { passed: true, output: "ok" });
-  assert.deepEqual(calls, ["npm run check"]);
-  assert.deepEqual(cwds, [WORKTREE]);
+  assert.deepEqual(calls, ["git status --porcelain", "git rev-parse HEAD", "npm run check"]);
+  assert.deepEqual(cwds, [WORKTREE, WORKTREE, WORKTREE]);
+});
+
+test("check names the commit of a clean worktree, read before the checks run", async () => {
+  const { workspace, calls } = fakeGit({
+    "rev-parse HEAD": { ...OK, stdout: `${SHA}\n` },
+    "npm run check": { exitCode: 1, stdout: "", stderr: "1 test failed\n" },
+  });
+
+  assert.deepEqual(await workspace.check(WORKTREE), {
+    passed: false,
+    output: "1 test failed",
+    sha: SHA,
+  });
+  assert.deepEqual(calls, ["git status --porcelain", "git rev-parse HEAD", "npm run check"]);
+});
+
+test("check names no commit for a worktree with changes, tracked or not", async () => {
+  const head = { "rev-parse HEAD": { ...OK, stdout: `${SHA}\n` } };
+  const changed = fakeGit({ ...head, "status --porcelain": { ...OK, stdout: " M src/list.ts\n" } });
+  const untracked = fakeGit({ ...head, "status --porcelain": { ...OK, stdout: "?? notes.txt\n" } });
+
+  for (const { workspace, calls } of [changed, untracked]) {
+    assert.deepEqual(await workspace.check(WORKTREE), { passed: true, output: "" });
+    // No commit names what the checks ran on, so git is not asked for one.
+    assert.deepEqual(calls, ["git status --porcelain", "npm run check"]);
+  }
+});
+
+test("check names no commit when git cannot tell", async () => {
+  const noStatus = fakeGit({ "status --porcelain": FAIL });
+  const noHead = fakeGit({ "rev-parse HEAD": FAIL });
+
+  for (const { workspace } of [noStatus, noHead]) {
+    assert.deepEqual(await workspace.check(WORKTREE), { passed: true, output: "" });
+  }
 });
 
 test("a failed check reports the end of its output", async () => {
@@ -364,7 +402,8 @@ test("the check and install commands can be configured", async () => {
   await workspace.check(WORKTREE);
   await workspace.prepare(ITEM);
 
-  assert.deepEqual(calls.toSpliced(1, 1), ["make check 5", "make deps 7"]);
+  // Around them git is asked for the state of the worktree, then for its branch.
+  assert.deepEqual(calls.toSpliced(2, 1).slice(1), ["make check 5", "make deps 7"]);
 });
 
 test("the sandbox runner runs each command in the sandbox, relative to its root", async () => {

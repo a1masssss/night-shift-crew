@@ -307,6 +307,7 @@ It is the proof of an unattended run: a `heartbeat` every 60 seconds shows the p
 - Headline: items merged, failed and left for a human; hours worked; restarts survived.
 - Per merged item: title, pull request, what changed, the gate result.
 - Needs a human, and failed: each item with the reason and the last error.
+- Flaky checks, only when the shift saw any: each local check or GitHub check that failed and then passed on the same commit, with where it ran, the commit and the item.
 - Quality trend: open SonarQube issues and coverage at the start and at the end of the shift.
 - Step durations: the median and the p95 duration of each step of the shift, without the time the process was down, with `slow` beside a step whose p95 is more than three times its median.
 - What the crew would do next.
@@ -391,7 +392,7 @@ Every key is always present, in the order above, and the same facts give the sam
 
 ## Memory
 
-The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`. When an item needed a revision, its `record` step keeps what failed and how it was fixed; when an item is left for a human, what failed last. A gate that gave no verdict in time is tagged `flaky-check`. After a merge the Gatekeeper agent is asked once for the repo conventions the change followed; at most two per item are kept, tagged `convention`, and one the memory already holds is not kept again.
+The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`. When an item needed a revision, its `record` step keeps what failed and how it was fixed; when an item is left for a human, what failed last. A gate that gave no verdict in time is tagged `flaky-check`, and so is the lesson of a check that failed and then passed on the same commit, which names the check. After a merge the Gatekeeper agent is asked once for the repo conventions the change followed; at most two per item are kept, tagged `convention`, and one the memory already holds is not kept again.
 
 The Planner agent carries an Omega memory policy. Before it writes a brief, the runtime searches the store with the work item's text and adds the matching lessons to the agent's context, at most five. The Planner only reads the memory, and recalling costs no model call.
 

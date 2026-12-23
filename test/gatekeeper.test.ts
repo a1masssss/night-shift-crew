@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
+import { unrecordedFlaky } from "../src/flaky.ts";
 import {
   CrewGatekeeper,
   createGatekeeper,
@@ -24,11 +25,12 @@ import {
   type PullRequest,
 } from "../src/github.ts";
 import { HttpError } from "../src/http.ts";
-import type { BacklogItem } from "../src/item.ts";
+import { type BacklogItem, itemToJson } from "../src/item.ts";
 import { PR_SUMMARY_MARKER, renderPrSummary } from "../src/pr-summary.ts";
 import type { Reviewer, ReviewRequest } from "../src/roles/gatekeeper.ts";
 import type { RunEvent, RunLogFields } from "../src/runlog.ts";
 import type { PullRequestAnalysis } from "../src/sonar.ts";
+import { gateStep } from "../src/steps.ts";
 import { runTask } from "../src/workflow.ts";
 import type { CommandOptions } from "../src/worktree.ts";
 import { ITEM, taskFixture } from "./fakes.ts";
@@ -58,6 +60,8 @@ const ISSUE_ITEM: BacklogItem = {
 const PASSED: Check = { name: "check", state: "passed", result: "success" };
 const RUNNING: Check = { name: "check", state: "pending", result: "in_progress" };
 const FAILED: Check = { name: "lint", state: "failed", result: "failure" };
+/** `PASSED` as a verdict of the gate lists it: GitHub named no commit on it. */
+const LISTED = { name: "check", state: "passed" };
 
 function analysis(status: string, sha = SHA): PullRequestAnalysis {
   return { pullRequest: 7, status, sha };
@@ -551,6 +555,9 @@ test("a green gate is reported at once", async () => {
     green: true,
     summary: "SonarQube quality gate passed, 1 GitHub check passed",
     findings: "",
+    // What the verdict was measured on: the commit SonarQube analysed, and the checks as read.
+    sha: SHA,
+    checks: [LISTED],
   });
   assert.deepEqual(calls, [`checks ${SHA}`]);
   assert.deepEqual(sleeps, []);
@@ -588,6 +595,8 @@ test("a red quality gate comes back with the agent's note and the findings", asy
     green: false,
     summary: "SonarQube quality gate failed",
     findings: `1. src/list.ts:12: remove the unused variable.\n\nReported by the gate:\n${RAW_FINDINGS}`,
+    sha: SHA,
+    checks: [LISTED],
   });
   assert.deepEqual(asked, [
     { item: ITEM, pr: 7, summary: "SonarQube quality gate failed", findings: RAW_FINDINGS },
@@ -645,6 +654,8 @@ test("a failed check alone is red without asking SonarQube for findings", async 
     green: false,
     summary: "GitHub checks failed (lint)",
     findings: "Fix lint.\n\nReported by the gate:\nFailed GitHub checks:\n- lint: failure",
+    // No analysis, and GitHub named no commit on a check: the verdict names none either.
+    checks: [LISTED, { name: "lint", state: "failed" }],
   });
   assert.deepEqual(sonarCalls, []);
   assert.equal(asked.length, 1);
@@ -666,6 +677,8 @@ test("a red gate whose details cannot be read is still red", async () => {
     green: false,
     summary: "SonarQube quality gate failed",
     findings: "",
+    sha: SHA,
+    checks: [LISTED],
   });
   // Nothing to word.
   assert.equal(asked, 0);
@@ -688,6 +701,70 @@ test("a gate with no verdict in time is not green and says what it waited for", 
   assert.match(result.findings, /^No verdict after 2 minutes: .*\.\nMake sure the branch builds/);
   assert.deepEqual(sleeps, [30_000, 30_000, 30_000]);
   assert.equal(calls.length, 4);
+});
+
+test("a gate with no verdict in time lists the checks of its last reading, and no commit it does not know", async () => {
+  const { gatekeeper } = setup({
+    prs: [PR],
+    checks: [[{ ...RUNNING, sha: SHA }], [RUNNING]],
+    analyses: [undefined],
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF });
+
+  assert.equal(result.sha, undefined);
+  assert.deepEqual(result.checks, [{ name: "check", state: "pending" }]);
+});
+
+test("the gate logs the commit of each check run itself, so a stale run of the commit before is no flaky check", async (t) => {
+  const NEW = "fedcba98765";
+  const passed: Check = { name: "lint", state: "passed", result: "success", sha: NEW };
+  const input = { item: itemToJson(ITEM), pr: REF };
+  /** The two verdicts of a gate that reads `lint` failed on `sha`, then passed on the new head. */
+  const twice = async (sha: string) => {
+    const { gatekeeper } = setup({
+      prs: [{ ...PR, headSha: NEW }],
+      checks: [[{ ...FAILED, sha }], [passed]],
+      analyses: [undefined, analysis("OK", NEW)],
+    });
+    const { runLog, options } = taskFixture(tempDir(t));
+    const deps = { ...options.deps, gatekeeper };
+    assert.equal((await gateStep(deps, input)).green, false);
+    assert.equal((await gateStep(deps, input)).green, true);
+    return runLog.entries();
+  };
+
+  // GitHub listed the run of the commit before for the new head: it keeps the commit it ran on.
+  const stale = await twice(SHA);
+
+  assert.deepEqual(
+    stale.map((entry) => [entry.event, entry.detail]),
+    [
+      [
+        "gate.failed",
+        {
+          pr: 7,
+          summary: "GitHub checks failed (lint)",
+          sha: SHA,
+          checks: [{ name: "lint", state: "failed", sha: SHA }],
+        },
+      ],
+      [
+        "gate.passed",
+        {
+          pr: 7,
+          summary: "SonarQube quality gate passed, 1 GitHub check passed",
+          sha: NEW,
+          checks: [{ name: "lint", state: "passed", sha: NEW }],
+        },
+      ],
+    ],
+  );
+  assert.deepEqual(unrecordedFlaky(stale, ITEM.id), []);
+  // The same two readings of one commit are a flaky check.
+  assert.deepEqual(unrecordedFlaky(await twice(NEW), ITEM.id), [
+    { check: "lint", source: "github", sha: NEW },
+  ]);
 });
 
 test("the gate rides out a service that is down for a while", async () => {

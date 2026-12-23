@@ -30,7 +30,14 @@ const PULL_REQUEST: EventSchema = {
   required: OF_AN_ITEM,
   detail: { number: "number", url: "string" },
 };
-const GATE: EventSchema = { required: OF_AN_ITEM, detail: { pr: "number", summary: "string" } };
+/**
+ * A verdict of the gate. `sha` is the commit it was measured on, and `checks` the GitHub checks of
+ * that reading, each with its name, its state and its own `sha`; a line of an older log has neither.
+ */
+const GATE: EventSchema = {
+  required: OF_AN_ITEM,
+  detail: { pr: "number", summary: "string", sha: "string?", checks: "array?" },
+};
 const FAILURE: EventSchema = { required: OF_THE_RUN, detail: { error: "string" } };
 /** The start and the end of a hold by the pause file: the line itself says all there is. */
 const HOLD: EventSchema = { required: ["role"], detail: {} };
@@ -54,6 +61,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "step.started": { required: OF_AN_ITEM, detail: { step: "string" } },
   // The duration is what an item's time budget is measured on; a line of an older log has none.
   // The plan step alone has a brief: its first 500 characters, and why its file is missing if so.
+  // The verify step alone has `passed`, what the local checks said, and `sha`, the commit they ran
+  // on when the worktree had no change besides it.
   "step.finished": {
     required: OF_AN_ITEM,
     detail: {
@@ -62,6 +71,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
       durationMs: "number?",
       brief: "string?",
       briefError: "string?",
+      passed: "boolean?",
+      sha: "string?",
     },
   },
   "tirion.started": {
@@ -121,6 +132,11 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "pr.summary.failed": { required: OF_AN_ITEM, detail: { pr: "number", error: "string" } },
   // The kind of the message, `start`, `given-up` or `end`, and the error or the status.
   "notify.failed": { required: OF_THE_RUN, detail: { kind: "string", error: "string" } },
+  // The name of the check, where it ran (`local` or `github`) and the commit it ran on.
+  "check.flaky": {
+    required: OF_AN_ITEM,
+    detail: { check: "string", source: "string", sha: "string" },
+  },
 };
 
 /** The type of each field of a line that not every event has. */
