@@ -10,7 +10,14 @@ import {
   timeoutFindings,
   timeoutSummary,
 } from "./gate.ts";
-import { GitHubClient, githubIssueNumber, type MergeMethod, type PullRequest } from "./github.ts";
+import {
+  GitHubClient,
+  githubIssueNumber,
+  type MergeMethod,
+  NIGHT_SHIFT_LABEL,
+  type PullRequest,
+  sourceLabel,
+} from "./github.ts";
 import { type Fetch, HttpError, isTransient, type Sleep, wallSleep } from "./http.ts";
 import type { BacklogItem } from "./item.ts";
 import { upsertPrSummary } from "./pr-summary.ts";
@@ -37,6 +44,7 @@ export type GitHubApi = Pick<
   | "mergePullRequest"
   | "closePullRequest"
   | "addLabels"
+  | "applyLabels"
   | "comments"
   | "comment"
   | "listComments"
@@ -132,6 +140,11 @@ export function pullRequestBody(item: BacklogItem, brief: string): string {
     .join("\n\n");
 }
 
+/** The labels of a pull request the crew opens: the crew's own and the work source of its item. */
+export function pullRequestLabels(item: BacklogItem): string[] {
+  return [NIGHT_SHIFT_LABEL, sourceLabel(item.source)];
+}
+
 export interface CrewGatekeeperOptions {
   readonly github: GitHubApi;
   readonly sonar: SonarApi;
@@ -150,7 +163,7 @@ export interface CrewGatekeeperOptions {
   readonly mergeMethod?: MergeMethod;
   /** The Gatekeeper agent: words the findings of a red gate. Without it they go to the Coder raw. */
   readonly reviewer?: Reviewer;
-  /** Writes the run log event of a summary comment that could not be written. */
+  /** Writes the run log event of a summary comment or of labels that could not be written. */
   readonly log?: StepLog;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
@@ -183,7 +196,28 @@ export class CrewGatekeeper implements Gatekeeper {
     const existing = await this.#options.github.findPullRequest(branch);
     // The pull request of an earlier pass: a revise round pushed to it, or the run was restarted.
     if (existing) return this.#summarized(opened(existing, false), request);
-    return this.#summarized(await this.#create(request), request);
+    const pr = await this.#create(request);
+    // Labelled as it opens, and then only: a pull request that was there keeps the labels it has.
+    if (pr.created) await this.#label(pr.number, request.item);
+    return this.#summarized(pr, request);
+  }
+
+  /**
+   * Labels a pull request the crew just opened. The labels are a convenience: a call that fails
+   * is logged as a warning, under `pr.summary.failed` with the labels in its error, and changes
+   * nothing for the item or its pull request.
+   */
+  async #label(pr: number, item: BacklogItem): Promise<void> {
+    const labels = pullRequestLabels(item);
+    try {
+      await this.#options.github.applyLabels(pr, labels);
+    } catch (error) {
+      this.#options.log?.("pr.summary.failed", {
+        item: item.id,
+        role: "gatekeeper",
+        detail: { pr, error: `Labels ${labels.join(", ")} not added: ${String(error)}` },
+      });
+    }
   }
 
   async #create(request: OpenPrRequest): Promise<OpenedPullRequest> {

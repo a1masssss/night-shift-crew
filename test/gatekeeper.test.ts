@@ -10,6 +10,7 @@ import {
   gitCredentialEnv,
   githubRemote,
   pullRequestBody,
+  pullRequestLabels,
   pullRequestTitle,
   pushArgs,
   type SonarApi,
@@ -86,6 +87,10 @@ interface Scenario {
   readonly comments?: readonly string[];
   /** The comments of a pull request cannot be listed. */
   readonly commentsDown?: boolean;
+  /** What labelling a pull request fails with. */
+  readonly labelError?: Error;
+  /** The Gatekeeper has no run log to write to. */
+  readonly silent?: boolean;
   readonly reviewer?: Reviewer;
   /** The message of the one issue SonarQube reports. */
   readonly issueMessage?: string;
@@ -105,6 +110,7 @@ function setup(scenario: Scenario = {}) {
   const prs = [...(scenario.prs ?? [])];
   const calls: string[] = [];
   const created: NewPullRequest[] = [];
+  const labelled: { number: number; labels: readonly string[] }[] = [];
   // The id of a comment is its place in the list, counted from 1.
   const comments = [...(scenario.comments ?? [])];
   const logged: { event: RunEvent; fields: RunLogFields }[] = [];
@@ -155,6 +161,10 @@ function setup(scenario: Scenario = {}) {
       change(number, { state: "closed" });
     },
     addLabels: async (number, labels) => void calls.push(`label ${number} ${labels.join(",")}`),
+    applyLabels: async (number, labels) => {
+      labelled.push({ number, labels });
+      if (scenario.labelError) throw scenario.labelError;
+    },
     comments: async () => [...comments],
     comment: async (number, body) => {
       calls.push(`comment ${number}`);
@@ -227,9 +237,20 @@ function setup(scenario: Scenario = {}) {
       time += ms;
     },
     ...(scenario.reviewer ? { reviewer: scenario.reviewer } : {}),
-    log: (event, fields) => void logged.push({ event, fields }),
+    ...(scenario.silent ? {} : { log: (event, fields) => void logged.push({ event, fields }) }),
   });
-  return { gatekeeper, prs, calls, created, comments, logged, pushes, sleeps, sonarCalls };
+  return {
+    gatekeeper,
+    prs,
+    calls,
+    created,
+    labelled,
+    comments,
+    logged,
+    pushes,
+    sleeps,
+    sonarCalls,
+  };
 }
 
 const BRIEF = "Goal: fix it.\nAcceptance criteria:\n- no crash";
@@ -353,6 +374,78 @@ test("a summary comment that cannot be written is logged and the pull request st
       },
     },
   ]);
+});
+
+test("an opened pull request is labelled night-shift and with the source of its item", async () => {
+  const todo = setup();
+  const issue = setup();
+
+  await todo.gatekeeper.openPr(OPEN_REQUEST);
+  await issue.gatekeeper.openPr({ ...OPEN_REQUEST, item: ISSUE_ITEM });
+
+  assert.deepEqual(todo.labelled, [{ number: 7, labels: ["night-shift", "source:todo"] }]);
+  assert.deepEqual(issue.labelled, [
+    { number: 7, labels: ["night-shift", "source:github-issues"] },
+  ]);
+  assert.deepEqual(pullRequestLabels(ISSUE_ITEM), ["night-shift", "source:github-issues"]);
+  assert.deepEqual(todo.logged, []);
+});
+
+test("labels that cannot be added are logged and the pull request stands as it would", async () => {
+  const fine = setup();
+  const expected = await fine.gatekeeper.openPr(OPEN_REQUEST);
+  const failures = [
+    new HttpError("GitHub POST /labels", 403, '{"message":"Resource not accessible"}'),
+    new HttpError("GitHub POST /issues/7/labels", 404, '{"message":"Not Found"}'),
+    new HttpError("GitHub POST /labels", 500, "oops"),
+    new Error("socket hang up"),
+  ];
+
+  for (const labelError of failures) {
+    const { gatekeeper, calls, comments, labelled, logged } = setup({ labelError });
+
+    assert.deepEqual(await gatekeeper.openPr(OPEN_REQUEST), expected);
+    // One attempt, and the summary comment is written after it all the same.
+    assert.equal(labelled.length, 1);
+    assert.deepEqual(calls, fine.calls);
+    assert.deepEqual(comments, fine.comments);
+    assert.deepEqual(logged, [
+      {
+        event: "pr.summary.failed",
+        fields: {
+          item: "todo-1",
+          role: "gatekeeper",
+          detail: {
+            pr: 7,
+            error: `Labels night-shift, source:todo not added: ${String(labelError)}`,
+          },
+        },
+      },
+    ]);
+  }
+  assert.deepEqual(expected, { number: 7, url: URL, created: true });
+});
+
+test("labels that cannot be added change nothing without a run log either", async () => {
+  const { gatekeeper, labelled } = setup({ labelError: new Error("offline"), silent: true });
+
+  assert.deepEqual(await gatekeeper.openPr(OPEN_REQUEST), { number: 7, url: URL, created: true });
+  assert.equal(labelled.length, 1);
+});
+
+test("a pull request that was not opened by this call is not labelled", async () => {
+  const exists = new HttpError("GitHub POST /pulls", 422, '{"message":"Validation Failed"}');
+  const reused = setup({ prs: [PR] });
+  const late = setup({ prs: [PR], lateList: true, createError: exists });
+  const refused = setup({ createError: new HttpError("GitHub POST /pulls", 500, "oops") });
+  const unpushed = setup({ pushes: [1, 1, 1] });
+
+  await reused.gatekeeper.openPr(OPEN_REQUEST);
+  await late.gatekeeper.openPr(OPEN_REQUEST);
+  await assert.rejects(refused.gatekeeper.openPr(OPEN_REQUEST), /500 oops/);
+  await assert.rejects(unpushed.gatekeeper.openPr(OPEN_REQUEST), /git push failed/);
+
+  for (const { labelled } of [reused, late, refused, unpushed]) assert.deepEqual(labelled, []);
 });
 
 test("a failed push is tried again, then it is an error with git's words", async () => {
