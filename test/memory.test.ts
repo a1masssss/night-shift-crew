@@ -95,6 +95,29 @@ test("a lesson is kept once, on disk, for the agent that recalls it", async (t) 
   assert.deepEqual(await new CrewMemory({ dir, agentId: "reporter" }).lessons(), []);
 });
 
+test("forgetting a lesson by its id removes that lesson alone", async (t) => {
+  const dir = tempDir(t);
+  const memory = new CrewMemory({ dir, agentId: "planner" });
+  const other = new CrewMemory({ dir, agentId: "reporter" });
+  await memory.remember(LESSON);
+  await memory.remember({ ...LESSON, key: "todo-2:fixed" });
+  await other.remember(LESSON);
+  const [first, second] = await memory.lessons();
+  const [foreign] = await other.lessons();
+
+  assert.equal(await memory.forget(String(first?.id)), true);
+  // Gone already, never there, or the lesson of another agent.
+  assert.equal(await memory.forget(String(first?.id)), false);
+  assert.equal(await memory.forget("mem_unknown"), false);
+  assert.equal(await memory.forget(String(foreign?.id)), false);
+
+  const later = new CrewMemory({ dir, agentId: "planner" });
+  assert.deepEqual(await later.lessons(), [second]);
+  assert.deepEqual(await other.lessons(), [foreign]);
+  // The key of a forgotten lesson is free again.
+  assert.equal(await later.remember(LESSON), true);
+});
+
 test("a search of the store ranks the lesson that shares most words with a work item first", async (t) => {
   const memory = new CrewMemory({ dir: tempDir(t), agentId: "planner" });
   await memory.remember(LESSON);
