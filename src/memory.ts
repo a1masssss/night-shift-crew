@@ -13,6 +13,9 @@ export const LESSON_TAG = "lesson";
 /** On the lesson of a gate that gave no verdict in time: a check that is slow or flaky. */
 export const FLAKY_TAG = "flaky-check";
 
+/** On a convention of the repository that a merged item followed (`recordConventions`). */
+export const CONVENTION_TAG = "convention";
+
 const TEXT_CHARS = 800;
 
 /** One thing the crew learned on an item, as it is kept for later nights. */
@@ -78,7 +81,8 @@ export interface CrewMemoryOptions {
 
 /**
  * What the crew learned on earlier nights, in an Omega `FileMemoryStore`: what failed the gate
- * and how it was fixed, what was left for a human, which checks gave no verdict in time. Each
+ * and how it was fixed, what was left for a human, which checks gave no verdict in time, which
+ * conventions of the repository the merged items followed. Each
  * lesson is a record in the `agent` scope of the Planner, whose memory policy recalls the ones
  * that match a work item before it writes the brief.
  */

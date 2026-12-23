@@ -6,6 +6,7 @@ import { type BacklogItem, itemBranch, itemSlug } from "../src/item.ts";
 import { isMissingFile, JsonlFile } from "../src/jsonl.ts";
 import { Ledger } from "../src/ledger.ts";
 import type { CrewMemory } from "../src/memory.ts";
+import { CONVENTIONS_INSTRUCTIONS } from "../src/roles/gatekeeper.ts";
 import { plannerAgent } from "../src/roles/planner.ts";
 import { RunLog } from "../src/runlog.ts";
 import type { Gatekeeper, Learned, TaskDeps } from "../src/steps.ts";
@@ -21,6 +22,9 @@ export const ITEM: BacklogItem = {
   detail: "src/list.ts:12 TODO handle the empty list",
   priority: 2,
 };
+
+/** The convention the fake model names for every merged item it is asked about. */
+export const CONVENTION = "Tests replace the outside world with fakes.";
 
 /** The result of each call of a step, by the number of calls that finished before it; true when absent. */
 export interface WorldScript {
@@ -139,6 +143,10 @@ export class FakeWorld {
       const prompt = request.messages.at(-1)?.content;
       const system = request.messages.find((message) => message.role === "system")?.content;
       const said = { prompt: String(prompt ?? ""), system: String(system ?? "") };
+      // The Gatekeeper agent, asked for the conventions of a merged item.
+      if (said.system === CONVENTIONS_INSTRUCTIONS) {
+        return this.call("conventions", said, () => ({ content: JSON.stringify([CONVENTION]) }));
+      }
       return this.call("plan", said, () => ({
         content: "Goal: handle the empty list.\nAcceptance criteria:\n- no crash",
       }));

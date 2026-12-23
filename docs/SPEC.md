@@ -126,6 +126,8 @@ Each message is one POST with a 5-second time limit, sent once and never retried
 
 The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.
 
+Repo conventions are recorded after a merge: the Gatekeeper agent is asked once for the general conventions the merged change followed, such as naming or test layout, and at most two per item are kept, each one line of at most 160 characters, tagged `convention`. A convention the memory already holds, compared without case, spacing and a last full stop, is not kept again. When the model or the memory fails, or the answer is not a JSON array of strings, nothing is kept and the item stays merged.
+
 ## Configuration
 
 `nightshift.config.json` for non-secret settings (target repo, Sonar project key and region, end time, limits, enabled sources). Secrets by environment only, listed in `.env.example`:

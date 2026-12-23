@@ -8,6 +8,7 @@ import {
   type Secrets,
   STATE_DIR,
 } from "./config.ts";
+import { recordConventions } from "./conventions.ts";
 import {
   createGatekeeper,
   DEFAULT_BASE_BRANCH,
@@ -21,7 +22,8 @@ import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
 import type { PublishFile } from "./publish.ts";
 import { Reporter } from "./reporter.ts";
-import { createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
+import { askAgent } from "./roles/ask.ts";
+import { CONVENTIONS_INSTRUCTIONS, createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
 import { PLANNER_AGENT_ID, plannerAgent } from "./roles/planner.ts";
 import { createNarrator, reporterAgent } from "./roles/reporter.ts";
 import type { RunLogEntry } from "./runlog.ts";
@@ -227,11 +229,13 @@ export function createCrew(setup: CrewSetup): Crew {
   const ledger = new Ledger({ path: paths.ledger, ...clock(setup) });
   const checkpoints = new CheckpointStore({ dir: paths.checkpoints, ...clock(setup) });
   const memory = new CrewMemory({ dir: paths.memory, agentId: PLANNER_AGENT_ID });
-  const reviewer = createReviewer({
-    agent: gatekeeperAgent(settings.model),
-    providers,
-    signal: () => AbortSignal.timeout(REVIEW_TIMEOUT_MS),
-  });
+  const gatekeeperRun = { providers, signal: () => AbortSignal.timeout(REVIEW_TIMEOUT_MS) };
+  const reviewer = createReviewer({ agent: gatekeeperAgent(settings.model), ...gatekeeperRun });
+  // The same agent on the same model, asked for the conventions of a merged item instead.
+  const scribe = {
+    agent: gatekeeperAgent(settings.model, CONVENTIONS_INSTRUCTIONS),
+    ...gatekeeperRun,
+  };
   const deps: TaskDeps = {
     coder: tirion.coder,
     // Inside the target checkout: its sandbox reaches them, and they find its node_modules.
@@ -261,6 +265,8 @@ export function createCrew(setup: CrewSetup): Crew {
       root: dirname(setup.stateDir),
     },
     remember: (learned) => memory.learn(learned),
+    conventions: (merged) =>
+      recordConventions({ ask: (prompt) => askAgent(scribe, prompt), memory }, merged),
     log: setup.log,
   };
   const planner = plannerAgent(settings.model);

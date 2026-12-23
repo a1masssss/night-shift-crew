@@ -17,7 +17,7 @@ import { REPORT_LABEL } from "../src/reporter.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import type { RunEvent, RunLogEntry } from "../src/runlog.ts";
 import type { CommandOptions } from "../src/worktree.ts";
-import { FakeWorld, ITEM } from "./fakes.ts";
+import { CONVENTION, FakeWorld, ITEM } from "./fakes.ts";
 import { fakeClock, fakeFetch, tempDir } from "./helpers.ts";
 
 const SECRETS = {
@@ -135,7 +135,16 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   assert.equal(commands[1]?.line, `git -C ${worktree} symbolic-ref --short HEAD`);
   const check = commands.find(({ line }) => line === "npm run check");
   assert.equal(check?.options.cwd, worktree);
-  assert.deepEqual(world.started(), ["plan", "code"]);
+  // Once merged, the Gatekeeper agent was asked for the conventions the change followed.
+  assert.deepEqual(world.started(), ["plan", "code", "conventions"]);
+  const [asked] = world.startsOf("conventions");
+  assert.match(String(asked?.prompt), /^Merged work item: Handle the empty list\n/);
+  assert.match(String(asked?.prompt), /Implemented in round-0\./);
+  const memory = new CrewMemory({ dir: statePaths(stateDir).memory, agentId: PLANNER_AGENT_ID });
+  assert.deepEqual(
+    (await memory.lessons()).map((lesson) => [lesson.content, lesson.tags]),
+    [[`Repo convention: ${CONVENTION}`, ["lesson", "convention"]]],
+  );
   assert.ok(requests.some((request) => request.method === "PUT"));
   // The pull request got its summary comment, and nothing about it had to be logged.
   assert.ok(requests.some((request) => request.url.endsWith("/issues/7/comments")));
@@ -179,7 +188,7 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   assert.deepEqual(published, [`Add the night shift report of 2026-12-23: ${path}`]);
   assert.deepEqual(events.slice(-3), ["quality.measured", "quality.measured", "report.written"]);
   // The Reporter agent was asked on the same model as the Planner.
-  assert.deepEqual(world.started(), ["plan", "code", "plan"]);
+  assert.deepEqual(world.started(), ["plan", "code", "conventions", "plan"]);
   const posted = requests.find(
     (request) => request.method === "POST" && /issues$/.test(request.url),
   );
