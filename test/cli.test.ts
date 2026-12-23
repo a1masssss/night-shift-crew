@@ -77,6 +77,8 @@ interface Scenario {
   readonly sources?: readonly string[];
   /** The `limits` of the configuration. @default none: every limit has its default */
   readonly limits?: Readonly<Record<string, number>>;
+  /** The `sourceLimits` of the configuration. @default none: no source has a limit */
+  readonly sourceLimits?: Readonly<Record<string, number>>;
   /** No configuration file is written. */
   readonly noConfig?: boolean;
   /** What a fake workflow run does once it has started. */
@@ -95,6 +97,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
       sonar: { projectKey: "acme_app" },
       sources: scenario.sources ?? ["todo"],
       ...(scenario.limits ? { limits: scenario.limits } : {}),
+      ...(scenario.sourceLimits ? { sourceLimits: scenario.sourceLimits } : {}),
     };
     writeFileSync(join(dir, "nightshift.config.json"), JSON.stringify(config));
   }
@@ -380,6 +383,25 @@ test("start gives the shift the budget of Tirion runs of the limits, counted in 
   assert.equal(store.load()?.finishedAt, new Date(EVENING).toISOString());
   assert.match(String(out.at(-1)), /finished; items done in this process: 0\.$/);
   assert.equal(fixture.setups[0]?.config.limits.shiftTirionRuns, budget);
+});
+
+test("start gives the shift the source limits of the configuration: a source at its limit is skipped", async (t) => {
+  const sourceLimits = { todo: 0 };
+  const fixture = setup(t, { sourceLimits });
+  const { context, store, dir } = fixture;
+
+  assert.equal(await main(["start"], context), EXIT_CODES.OK);
+
+  // The one item of the backlog is of the limited source: nothing is taken all night.
+  const runId = String(store.load()?.runId);
+  const logged = readRunLog(join(dir, "runs", `${runId}.jsonl`));
+  assert.deepEqual(
+    logged.filter((entry) => entry.event === "source.limit_reached").map((entry) => entry.detail),
+    [{ source: "todo", limit: 0, taken: 0 }],
+  );
+  assert.equal(logged.filter((entry) => entry.event === "item.started").length, 0);
+  assert.match(String(fixture.out.at(-1)), /finished; items done in this process: 0\.$/);
+  assert.deepEqual(fixture.setups[0]?.config.sourceLimits, sourceLimits);
 });
 
 test("start gives the shift the last start minutes of the limits: no item starts that close to the end time", async (t) => {

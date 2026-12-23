@@ -2,7 +2,7 @@ import type { JsonObject } from "@future-agi/omega-core";
 import type { BranchRemover } from "./branches.ts";
 import { shiftBudget } from "./budget.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
-import { DEFAULT_LIMITS } from "./config.ts";
+import { DEFAULT_LIMITS, type SourceLimits } from "./config.ts";
 import { type FlakyCheck, unrecordedFlaky } from "./flaky.ts";
 import type { GivenUpCommenter } from "./issue-comment.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
@@ -21,6 +21,7 @@ import {
   systemTimers,
 } from "./runlog.ts";
 import type { Backlog } from "./scout/scout.ts";
+import { applySourceLimits, type LimitedItems } from "./source-limits.ts";
 import type { TaskRunResult } from "./workflow.ts";
 
 /** How often the supervisor looks at the clock for the end time and a due log publication. */
@@ -153,6 +154,12 @@ export interface SupervisorOptions {
    * supervisor logs `run.winding_down` once and idles to the end. 0 turns the window off.
    */
   readonly lastStartMinutes: number;
+  /**
+   * The most items of a source the shift may take (`sourceLimits`), by the name of the source and
+   * counted in the run log. A source at its limit is left out of every scan from then on, with one
+   * `source.limit_reached` in the log. @default no source has a limit
+   */
+  readonly sourceLimits?: SourceLimits;
   /** Fires when the process is asked to stop (SIGTERM). */
   readonly stop?: AbortSignal;
   /**
@@ -514,16 +521,28 @@ export class Supervisor {
   }
 
   /**
+   * What the limits of the sources leave of the items given, read from the run log: the items of
+   * a source that has had its share of the shift are left out. Nothing is kept in memory, so a
+   * restart finds the same count.
+   */
+  #withinSourceLimits(items: readonly BacklogItem[]): LimitedItems {
+    const { log, sourceLimits = {} } = this.#options;
+    return applySourceLimits(items, sourceLimits, log.entries(), log.runId);
+  }
+
+  /**
    * Refreshes the backlog and returns its most urgent item that is neither in the ledger nor
-   * quarantined. The quarantined items the scan left out are named in its line of the log, each
-   * with its reason: the morning report lists them as skipped.
+   * quarantined nor of a source at its limit. The quarantined items the scan left out are named in
+   * its line of the log, each with its reason: the morning report lists them as skipped. A source
+   * the scan found at its limit gets its `source.limit_reached`, once per run.
    */
   async #next(): Promise<BacklogItem | undefined> {
     const { ledger, log } = this.#options;
     const backlog = await this.#scan();
     const unfinished = pendingItems(backlog, ledger);
-    const pending = withoutQuarantined(unfinished, this.#quarantined);
     const skipped = quarantinedAmong(unfinished, this.#quarantined);
+    const limited = this.#withinSourceLimits(withoutQuarantined(unfinished, this.#quarantined));
+    const pending = limited.open;
     this.#emptyScans = pending.length === 0 ? this.#emptyScans + 1 : 0;
     const failures = backlog.failures.map(({ source, error }) => ({ source, error }));
     log.append("backlog.scanned", {
@@ -535,6 +554,9 @@ export class Supervisor {
         ...(failures.length === 0 ? {} : { failures }),
       },
     });
+    for (const reached of limited.reached) {
+      log.append("source.limit_reached", { role: "supervisor", detail: { ...reached } });
+    }
     return pending[0];
   }
 

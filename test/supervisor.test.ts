@@ -1049,6 +1049,218 @@ test("a shift that is given no budget has the 200 Tirion runs of the default lim
   );
 });
 
+/** An item of a source, for the tests of the source limits. */
+function from(source: string, id: string): BacklogItem {
+  return { ...item(id), source };
+}
+
+const ISSUES = "github-issues";
+const I1 = from(ISSUES, "i1");
+const I2 = from(ISSUES, "i2");
+const T1 = from("todo", "t1");
+const T2 = from("todo", "t2");
+
+/** Writes the start of an item to the log with its source, as the workflow does. */
+function logTaken(log: RunLog, work: BacklogItem): void {
+  log.append("item.started", {
+    item: work.id,
+    role: "supervisor",
+    detail: { source: work.source, title: work.title, resumed: false },
+  });
+}
+
+/** The plays of items that log their start, the fake workflow, and are merged. */
+function takes(log: () => RunLog, ...items: readonly BacklogItem[]): Record<string, Play> {
+  const play = (work: BacklogItem): Play => {
+    return () => {
+      logTaken(log(), work);
+      return "merged";
+    };
+  };
+  return Object.fromEntries(items.map((work) => [work.id, play(work)]));
+}
+
+/** The `detail` of the `source.limit_reached` lines of a log. */
+function limitsReached(log: RunLog) {
+  return log
+    .entries()
+    .filter((line) => line.event === "source.limit_reached")
+    .map((line) => line.detail);
+}
+
+test("a source at its limit is skipped for the rest of the shift, and the other sources are served", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, I2, T1, T2]],
+    options: { sourceLimits: { [ISSUES]: 1 } },
+    plays: takes(() => fixture.log, I1, I2, T1, T2),
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 3 });
+  assert.deepEqual(fixture.ran, ["i1", "t1", "t2"]);
+  assert.equal(fixture.ledger.has("i2"), false);
+  // The second issue is held back by four scans, and the log says so once.
+  assert.deepEqual(fixture.events(), [
+    "run.started",
+    "backlog.scanned",
+    "item.started",
+    "backlog.scanned",
+    "source.limit_reached",
+    "item.started",
+    "backlog.scanned",
+    "item.started",
+    "backlog.scanned",
+    "backlog.scanned",
+    "run.finished",
+  ]);
+  const reached = fixture.log.entries().find((line) => line.event === "source.limit_reached");
+  assert.equal(reached?.role, "supervisor");
+  assert.equal(reached?.item, undefined);
+  assert.deepEqual(reached?.detail, { source: ISSUES, limit: 1, taken: 1 });
+  // An item its source's limit holds back is not pending: a scan with nothing else is an empty one.
+  const scanned = fixture.log.entries().filter((line) => line.event === "backlog.scanned");
+  assert.deepEqual(
+    scanned.map((line) => line.detail),
+    [
+      { items: 4, pending: 4 },
+      { items: 4, pending: 2 },
+      { items: 4, pending: 1 },
+      { items: 4, pending: 0 },
+      { items: 4, pending: 0 },
+    ],
+  );
+  assert.deepEqual(fixture.sleeps, [IDLE_MS, 3 * MINUTE]);
+  assert.deepEqual(fixture.calls, { scans: 5, reports: 1, publishes: 1 });
+});
+
+test("a restart counts the items taken before it: a source at its limit takes nothing more", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, I2, T1]],
+    options: { sourceLimits: { [ISSUES]: 2 }, resumed: true },
+    plays: takes(() => fixture.log, I1, I2, T1),
+  });
+  // What the process before this one took: two issues, finished or not.
+  logTaken(fixture.log, from(ISSUES, "earlier-1"));
+  logTaken(fixture.log, from(ISSUES, "earlier-2"));
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["t1"]);
+  assert.deepEqual(limitsReached(fixture.log), [{ source: ISSUES, limit: 2, taken: 2 }]);
+  assert.ok(fixture.calls.scans > 2);
+});
+
+test("a restart below the limit takes what is left of it and no more", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, I2, T1]],
+    options: { sourceLimits: { [ISSUES]: 2 }, resumed: true },
+    plays: takes(() => fixture.log, I1, I2, T1),
+  });
+  logTaken(fixture.log, from(ISSUES, "earlier-1"));
+  // The same item started twice, as after a kill, is one item taken.
+  logTaken(fixture.log, from(ISSUES, "earlier-1"));
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["i1", "t1"]);
+  assert.deepEqual(limitsReached(fixture.log), [{ source: ISSUES, limit: 2, taken: 2 }]);
+});
+
+test("a restart on a log that holds source.limit_reached does not log it a second time", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, T1]],
+    options: { sourceLimits: { [ISSUES]: 1 }, resumed: true },
+    plays: takes(() => fixture.log, I1, T1),
+  });
+  const detail = { source: ISSUES, limit: 1, taken: 1 };
+  logTaken(fixture.log, from(ISSUES, "earlier-1"));
+  fixture.log.append("source.limit_reached", { role: "supervisor", detail });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["t1"]);
+  assert.deepEqual(limitsReached(fixture.log), [detail]);
+  assert.deepEqual(fixture.events().slice(0, 3), [
+    "item.started",
+    "source.limit_reached",
+    "run.resumed",
+  ]);
+});
+
+test("a source limit of 0 takes nothing from the source and is logged once", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, T1, I2]],
+    options: { sourceLimits: { [ISSUES]: 0 } },
+    plays: takes(() => fixture.log, I1, I2, T1),
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["t1"]);
+  assert.deepEqual(limitsReached(fixture.log), [{ source: ISSUES, limit: 0, taken: 0 }]);
+  assert.deepEqual(fixture.ledger.entries().length, 1);
+});
+
+test("every source at its limit leaves an empty scan: the crew sleeps and the shift goes on to its end", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, T1]],
+    options: { sourceLimits: { [ISSUES]: 0, todo: 0 } },
+    plays: takes(() => fixture.log, I1, T1),
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(fixture.ran, []);
+  assert.deepEqual(limitsReached(fixture.log), [
+    { source: ISSUES, limit: 0, taken: 0 },
+    { source: "todo", limit: 0, taken: 0 },
+  ]);
+  assert.deepEqual(fixture.sleeps, [IDLE_MS, 3 * MINUTE]);
+  assert.deepEqual(fixture.calls, { scans: 2, reports: 1, publishes: 1 });
+});
+
+test("a shift without source limits takes every item and logs no source.limit_reached", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I1, I2, T1]],
+    plays: takes(() => fixture.log, I1, I2, T1),
+  });
+  // A limit for a name that is no source of the backlog limits nothing.
+  const named = setup(t, {
+    scans: [[I1, I2, T1]],
+    options: { sourceLimits: { jira: 0 } },
+    plays: takes(() => named.log, I1, I2, T1),
+  });
+
+  await fixture.supervisor.run();
+  await named.supervisor.run();
+
+  for (const shift of [fixture, named]) {
+    assert.deepEqual(shift.ran, ["i1", "i2", "t1"]);
+    assert.deepEqual(limitsReached(shift.log), []);
+    assert.deepEqual(shift.calls, { scans: 5, reports: 1, publishes: 1 });
+  }
+});
+
+test("an item a restart finds in flight is finished whatever the limit of its source", async (t) => {
+  const fixture = setup(t, {
+    scans: [[I2, T1]],
+    options: { sourceLimits: { [ISSUES]: 1 }, resumed: true },
+    plays: takes(() => fixture.log, I1, I2, T1),
+  });
+  saveCheckpoint(fixture.checkpoints, "i1", itemToJson(I1));
+  logTaken(fixture.log, I1);
+
+  await fixture.supervisor.run();
+
+  // Taken before the kill and counted once: it goes on, and no other issue follows it.
+  assert.deepEqual(fixture.ran, ["i1", "t1"]);
+  assert.deepEqual(limitsReached(fixture.log), [{ source: ISSUES, limit: 1, taken: 1 }]);
+});
+
 /** The `run.winding_down` lines of a log. */
 function windingDown(log: RunLog) {
   return log.entries().filter((line) => line.event === "run.winding_down");

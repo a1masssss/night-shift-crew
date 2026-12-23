@@ -359,6 +359,66 @@ test("every problem of the source weights is reported at once", () => {
   ]);
 });
 
+test("a configuration without source limits has none", () => {
+  assert.equal(parseConfig(minimal).sourceLimits, undefined);
+  assert.equal("sourceLimits" in parseConfig(minimal), false);
+  assert.deepEqual(problemsOf(minimal), []);
+});
+
+test("a source limit is a whole number of items for the name of a source", () => {
+  const sourceLimits = { "github-issues": 3, todo: 1 };
+
+  assert.deepEqual(parseConfig({ ...minimal, sourceLimits }).sourceLimits, sourceLimits);
+  assert.deepEqual(parseConfig({ ...minimal, sourceLimits: {} }).sourceLimits, {});
+});
+
+test("a source limit of 0 is accepted: the source takes nothing", () => {
+  const sourceLimits = { sonar: 0, todo: 2 };
+
+  assert.deepEqual(parseConfig({ ...minimal, sourceLimits }).sourceLimits, sourceLimits);
+});
+
+test("a source limit for a name that is no source is accepted and limits nothing", () => {
+  const sourceLimits = { jira: 2, "github-issue": 1 };
+
+  assert.deepEqual(problemsOf({ ...minimal, sourceLimits }), []);
+  assert.deepEqual(parseConfig({ ...minimal, sourceLimits }).sourceLimits, sourceLimits);
+  // A source that is not enabled may have a limit too.
+  assert.deepEqual(problemsOf({ ...minimal, sources: ["todo"], sourceLimits: { sonar: 1 } }), []);
+});
+
+test("source limits that are not an object are rejected", () => {
+  for (const sourceLimits of [[], [1], null, "todo", 3, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, sourceLimits }),
+      ["sourceLimits must be an object"],
+      JSON.stringify(sourceLimits),
+    );
+  }
+});
+
+test("a source limit that is not a whole number of 0 or more is rejected by the name of its source", () => {
+  const bad = [-1, 1.5, "3", null, true, Number.NaN, Number.POSITIVE_INFINITY, [2], {}];
+  for (const limit of bad) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, sourceLimits: { sonar: 1, todo: limit } }),
+      ["sourceLimits.todo must be a non-negative integer"],
+      String(limit),
+    );
+  }
+});
+
+test("every problem of the source limits is reported at once", () => {
+  const sourceLimits = { jira: -2, todo: "many", coverage: 0.5, sonar: 4 };
+
+  assert.deepEqual(problemsOf({ ...minimal, sourceLimits }), [
+    "sourceLimits.jira must be a non-negative integer",
+    "sourceLimits.todo must be a non-negative integer",
+    "sourceLimits.coverage must be a non-negative integer",
+  ]);
+  assert.equal(checkConfig({ ...minimal, sourceLimits }).config, undefined);
+});
+
 test("reports every problem at once", () => {
   const problems = problemsOf({
     target: { repo: "not-a-slug", path: "" },

@@ -297,6 +297,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       idleSleepMaxMs: config.limits.idleSleepMaxSeconds * 1000,
       shiftTirionRuns: config.limits.shiftTirionRuns,
       lastStartMinutes: config.limits.lastStartMinutes,
+      ...(config.sourceLimits === undefined ? {} : { sourceLimits: config.sourceLimits }),
       stop: shift.stop,
       paused: pauseFileCheck(stateDirOf(ctx)),
       quarantine: () => readQuarantine(quarantinePathOf(ctx)),
