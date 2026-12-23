@@ -56,6 +56,9 @@ export interface Issue {
   readonly labels: readonly string[];
 }
 
+/** Whether an issue is open; anything GitHub does not call `open` is closed. */
+export type IssueState = "open" | "closed";
+
 /** One run of a GitHub Actions workflow. */
 export interface WorkflowRun {
   readonly id: number;
@@ -370,6 +373,17 @@ export class GitHubClient {
     return issueOf(
       asRecord(await this.#api.send("PATCH", `${this.#repo}/issues/${number}`, { body })),
     );
+  }
+
+  /** Whether an issue is open now. */
+  async issueState(number: number): Promise<IssueState> {
+    const issue = asRecord(await this.#api.get(`${this.#repo}/issues/${number}`));
+    return issue.state === "open" ? "open" : "closed";
+  }
+
+  /** Closes an issue. One that is closed already stays closed. */
+  async closeIssue(number: number): Promise<void> {
+    await this.#api.send("PATCH", `${this.#repo}/issues/${number}`, { state: "closed" });
   }
 
   async closePullRequest(number: number): Promise<void> {

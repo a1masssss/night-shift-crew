@@ -19,6 +19,7 @@ import {
   sourceLabel,
 } from "./github.ts";
 import { type Fetch, HttpError, isTransient, type Sleep, wallSleep } from "./http.ts";
+import { closeIssueOfMergedItem } from "./issue-close.ts";
 import type { BacklogItem } from "./item.ts";
 import { upsertPrSummary } from "./pr-summary.ts";
 import type { Reviewer, ReviewRequest } from "./roles/gatekeeper.ts";
@@ -43,6 +44,8 @@ export type GitHubApi = Pick<
   | "checks"
   | "mergePullRequest"
   | "closePullRequest"
+  | "issueState"
+  | "closeIssue"
   | "addLabels"
   | "applyLabels"
   | "comments"
@@ -163,7 +166,10 @@ export interface CrewGatekeeperOptions {
   readonly mergeMethod?: MergeMethod;
   /** The Gatekeeper agent: words the findings of a red gate. Without it they go to the Coder raw. */
   readonly reviewer?: Reviewer;
-  /** Writes the run log event of a summary comment or of labels that could not be written. */
+  /**
+   * Writes the run log event of a summary comment or of labels that could not be written, and of
+   * the issue of a merged item that could not be closed.
+   */
   readonly log?: StepLog;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
@@ -369,7 +375,8 @@ export class CrewGatekeeper implements Gatekeeper {
 
   /**
    * Merges the pull request unless it is merged already. The gate is read once more for the
-   * commit that is merged, and GitHub refuses the merge when the head has moved since.
+   * commit that is merged, and GitHub refuses the merge when the head has moved since. Either way
+   * a merged pull request has the GitHub issue of its item closed (`closeIssueOfMergedItem`).
    */
   async merge(request: {
     readonly item: BacklogItem;
@@ -377,7 +384,8 @@ export class CrewGatekeeper implements Gatekeeper {
   }): Promise<MergeResult> {
     const { github } = this.#options;
     const pr = await github.getPullRequest(request.pr.number);
-    if (pr.merged) return { merged: true };
+    // Merged by an earlier pass, before a restart: the issue is seen to again all the same.
+    if (pr.merged) return this.#merged(request.item, pr);
     if (pr.state !== "open") {
       return { merged: false, reason: `Pull request #${pr.number} was closed without a merge` };
     }
@@ -394,8 +402,15 @@ export class CrewGatekeeper implements Gatekeeper {
       pr.headSha,
       this.#options.mergeMethod ?? DEFAULT_MERGE_METHOD,
     );
-    if (outcome.merged) return { merged: true };
+    if (outcome.merged) return this.#merged(request.item, pr);
     return { merged: false, reason: outcome.message || "GitHub did not merge the pull request" };
+  }
+
+  /** The merge of a pull request, once the GitHub issue its item came from is closed. */
+  async #merged(item: BacklogItem, pr: PullRequestRef): Promise<MergeResult> {
+    const { github, log } = this.#options;
+    await closeIssueOfMergedItem({ github, item, pr, ...(log ? { log } : {}) });
+    return { merged: true };
   }
 
   /**
