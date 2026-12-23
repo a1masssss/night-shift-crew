@@ -16,6 +16,7 @@ import {
   ActivityRunLog,
   FAILURE_STREAK,
   HOUSEKEEPING_INTERVAL_MS,
+  idleDelayMs,
   isWindingDown,
   PUBLISH_INTERVAL_MS,
   pendingItems,
@@ -30,6 +31,7 @@ import type { TaskRunResult } from "../src/workflow.ts";
 import { manualTimers, tempDir } from "./helpers.ts";
 
 const START = Date.parse("2026-12-22T20:00:00.000Z");
+const SECOND = 1000;
 const MINUTE = 60_000;
 const IDLE_MS = 5 * MINUTE;
 
@@ -579,9 +581,13 @@ test("after failures in a row the supervisor waits before each next item", async
 
   assert.equal(FAILURE_STREAK, 3);
   assert.deepEqual(ran, ["a", "b", "c", "d", "e"]);
-  // One wait after the third failure and one after the fourth; the fifth item ends the streak.
-  assert.deepEqual(sleeps.slice(0, 3), [IDLE_MS, IDLE_MS, IDLE_MS]);
-  assert.equal(sleeps.length, 2 + (60 - 10) / 5);
+  // One wait after the third failure and one after the fourth, neither of them longer than the
+  // other; the fifth item ends the streak. Then the backlog is empty: the sleep doubles from scan
+  // to scan, and the last one ends at the end time.
+  assert.deepEqual(
+    sleeps,
+    [5, 5, 5, 10, 20, 15].map((minutes) => minutes * MINUTE),
+  );
 });
 
 test("a scan that fails is logged and the backlog is scanned again", async (t) => {
@@ -606,6 +612,170 @@ test("a scan that fails is logged and the backlog is scanned again", async (t) =
     pending: 1,
     failures: [{ source: "sonar", error: "503" }],
   });
+});
+
+test("idleDelayMs is the base after the first empty scan and doubles up to the maximum", () => {
+  const base = 60 * SECOND;
+  const max = 1800 * SECOND;
+  const cases: readonly (readonly [base: number, max: number, emptyScans: number, ms: number])[] = [
+    [base, max, 0, base],
+    [base, max, 1, base],
+    [base, max, 2, 2 * base],
+    [base, max, 5, 16 * base],
+    // The sixth sleep would be 1920 seconds.
+    [base, max, 6, max],
+    // A doubling that lands exactly on the maximum, and the one after it.
+    [base, 32 * base, 6, 32 * base],
+    [base, 32 * base, 7, 32 * base],
+    // No count is too large: the sleep is the maximum, and a finite number.
+    [base, max, 5000, max],
+    [base, max, Number.MAX_SAFE_INTEGER, max],
+    [0, max, 5000, 0],
+    // A maximum below the base leaves the sleep flat at the base.
+    [10 * base, 5 * base, 1, 10 * base],
+    [10 * base, 5 * base, 9, 10 * base],
+    [base, base, 3, base],
+  ];
+
+  for (const [baseMs, maxMs, emptyScans, ms] of cases) {
+    assert.equal(idleDelayMs(baseMs, maxMs, emptyScans), ms, `${baseMs}, ${maxMs}, ${emptyScans}`);
+  }
+});
+
+test("the idle sleep doubles after each empty scan, up to the maximum", async (t) => {
+  const waits = [60, 120, 240, 480, 960, 1800, 1800];
+  const { supervisor, sleeps, calls } = setup(t, {
+    // The sleeps add up to these 91 minutes.
+    endsAfterMinutes: 91,
+    options: { idleSleepMs: 60 * SECOND, idleSleepMaxMs: 1800 * SECOND },
+  });
+
+  await supervisor.run();
+
+  assert.deepEqual(
+    sleeps,
+    waits.map((seconds) => seconds * SECOND),
+  );
+  assert.equal(calls.scans, waits.length);
+});
+
+test("the idle sleep grows to the 30 minutes of the default limits when no maximum is given", async (t) => {
+  assert.equal(DEFAULT_LIMITS.idleSleepMaxSeconds, 30 * 60);
+  const { supervisor, sleeps } = setup(t, { endsAfterMinutes: 135 });
+
+  await supervisor.run();
+
+  assert.deepEqual(
+    sleeps,
+    [5, 10, 20, 30, 30, 30, 10].map((minutes) => minutes * MINUTE),
+  );
+});
+
+test("a scan that finds an item puts the idle sleep back to its start", async (t) => {
+  const { supervisor, ran, sleeps } = setup(t, {
+    scans: [[], [], [A], []],
+    endsAfterMinutes: 4,
+    options: { idleSleepMs: 60 * SECOND, idleSleepMaxMs: 1800 * SECOND },
+  });
+
+  await supervisor.run();
+
+  assert.deepEqual(ran, ["a"]);
+  assert.deepEqual(sleeps, [60 * SECOND, 120 * SECOND, 60 * SECOND]);
+});
+
+test("a scan whose items are all in the ledger is an empty one: the idle sleep doubles", async (t) => {
+  const { supervisor, ran, sleeps } = setup(t, {
+    scans: [[A]],
+    endsAfterMinutes: 7,
+    options: { idleSleepMs: 60 * SECOND, idleSleepMaxMs: 1800 * SECOND },
+  });
+
+  await supervisor.run();
+
+  assert.deepEqual(ran, ["a"]);
+  assert.deepEqual(sleeps, [60 * SECOND, 120 * SECOND, 240 * SECOND]);
+});
+
+test("with a maximum below the idle sleep every empty scan is followed by the idle sleep", async (t) => {
+  const { supervisor, sleeps } = setup(t, {
+    endsAfterMinutes: 40,
+    options: { idleSleepMs: 600 * SECOND, idleSleepMaxMs: 300 * SECOND },
+  });
+
+  await supervisor.run();
+
+  assert.deepEqual(sleeps, Array<number>(4).fill(600 * SECOND));
+});
+
+/** The `detail` of each heartbeat in a log. */
+function beats(log: RunLog) {
+  return log
+    .entries()
+    .filter((line) => line.event === "heartbeat")
+    .map((line) => line.detail);
+}
+
+/** A supervisor whose every sleep has one heartbeat, written before the clock moves to its end. */
+function setupBeating(t: TestContext, scenario: Scenario = {}) {
+  const fixture = setup(t, {
+    ...scenario,
+    options: {
+      idleSleepMs: MINUTE,
+      sleep: async (ms) => {
+        fixture.sleeps.push(ms);
+        fixture.tick();
+        fixture.advance(ms);
+      },
+      ...scenario.options,
+    },
+  });
+  return fixture;
+}
+
+test("the heartbeats of an idle sleep say when the next scan is", async (t) => {
+  const fixture = setupBeating(t, { endsAfterMinutes: 4 });
+  const at = (minutes: number) => new Date(START + minutes * MINUTE).toISOString();
+
+  await fixture.supervisor.run();
+
+  // The clock read when the sleep began, plus the sleep: one minute, then two, then the one
+  // minute that is left to the end time.
+  assert.deepEqual(fixture.sleeps, [MINUTE, 2 * MINUTE, MINUTE]);
+  assert.deepEqual(beats(fixture.log), [
+    { nextScanAt: at(1), beat: 1 },
+    { nextScanAt: at(3), beat: 2 },
+    { nextScanAt: at(4), beat: 3 },
+  ]);
+});
+
+test("a heartbeat names a next scan during the sleep before a rescan and at no other time", async (t) => {
+  const activity = new Activity();
+  const fixture = setupBeating(t, {
+    scans: [[], [A, B]],
+    endsAfterMinutes: 30,
+    options: { heartbeatDetail: () => activity.detail(), lastStartMinutes: LAST_START },
+    plays: {
+      a: () => {
+        activity.observe("item.started", { item: "a" });
+        fixture.tick();
+        activity.observe("item.finished", { item: "a" });
+        // Into the last start minutes: the sleeps from here on are followed by no scan.
+        fixture.advance(10 * MINUTE);
+        return "merged";
+      },
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["a"]);
+  assert.deepEqual(beats(fixture.log).slice(0, 4), [
+    { nextScanAt: new Date(START + MINUTE).toISOString(), beat: 1 },
+    { item: "a", beat: 2 },
+    { beat: 3 },
+    { beat: 4 },
+  ]);
 });
 
 /** Writes the start of `count` Tirion runs on an item to the log, as the Coder does. */
@@ -815,8 +985,9 @@ test("an item is taken before the last start minutes, and none once they have be
 
   assert.deepEqual(result, { status: "finished", items: 1 });
   assert.deepEqual(ran, ["a"]);
-  // Two idle sleeps and their scans up to the window, then four sleeps in it and no scan.
-  assert.deepEqual(sleeps, Array<number>(6).fill(IDLE_MS));
+  // Two empty scans, the sleep after the second twice as long and five minutes into the window,
+  // then three sleeps in it and no scan.
+  assert.deepEqual(sleeps, [IDLE_MS, 2 * IDLE_MS, IDLE_MS, IDLE_MS, IDLE_MS]);
   assert.deepEqual(events(), [
     "run.started",
     "backlog.scanned",
@@ -828,7 +999,8 @@ test("an item is taken before the last start minutes, and none once they have be
   const [event] = windingDown(log);
   assert.equal(event?.role, "supervisor");
   assert.deepEqual(event?.detail, { lastStartMinutes: LAST_START });
-  assert.equal(event?.ts, new Date(START + 10 * MINUTE).toISOString());
+  // The window is looked at before a scan: the one that follows the second sleep.
+  assert.equal(event?.ts, new Date(START + 15 * MINUTE).toISOString());
   // The run ended as it always does: the Reporter, the log pushed, no timer left behind.
   assert.deepEqual(calls, { scans: 3, reports: 1, publishes: 1 });
   assert.equal(intervals.size, 0);

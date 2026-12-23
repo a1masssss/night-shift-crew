@@ -258,6 +258,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       endAt: new Date(endAt),
       resumed: opened.resumed,
       idleSleepMs: config.limits.idleSleepSeconds * 1000,
+      idleSleepMaxMs: config.limits.idleSleepMaxSeconds * 1000,
       shiftTirionRuns: config.limits.shiftTirionRuns,
       lastStartMinutes: config.limits.lastStartMinutes,
       stop: shift.stop,

@@ -136,6 +136,34 @@ test("last start minutes that are not a whole number of 0 or more are rejected",
   }
 });
 
+test("the idle sleep grows to 1800 seconds at most unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.idleSleepSeconds, 300);
+  assert.equal(DEFAULT_LIMITS.idleSleepMaxSeconds, 1800);
+  assert.equal(parseConfig(minimal).limits.idleSleepMaxSeconds, 1800);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.idleSleepMaxSeconds, 1800);
+  const custom = parseConfig({ ...minimal, limits: { idleSleepMaxSeconds: 900 } });
+  assert.equal(custom.limits.idleSleepMaxSeconds, 900);
+  assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, idleSleepMaxSeconds: 900 });
+});
+
+test("an idle sleep maximum below the idle sleep is accepted: the sleep then stays flat", () => {
+  const limits = { idleSleepSeconds: 600, idleSleepMaxSeconds: 300 };
+
+  assert.deepEqual(parseConfig({ ...minimal, limits }).limits, { ...DEFAULT_LIMITS, ...limits });
+});
+
+test("an idle sleep and its maximum that are not a positive whole number of seconds are rejected alike", () => {
+  for (const key of ["idleSleepSeconds", "idleSleepMaxSeconds"]) {
+    for (const value of [0, -1800, 1.5, "1800", "never", null, true]) {
+      assert.deepEqual(
+        problemsOf({ ...minimal, limits: { [key]: value } }),
+        [`limits.${key} must be a positive integer`],
+        `${key}: ${JSON.stringify(value)}`,
+      );
+    }
+  }
+});
+
 test("the findings of a revise round are capped at 12000 characters unless the limits say otherwise", () => {
   assert.equal(DEFAULT_LIMITS.findingsMaxChars, 12000);
   assert.equal(parseConfig(minimal).limits.findingsMaxChars, 12000);
