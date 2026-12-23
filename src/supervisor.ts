@@ -2,6 +2,7 @@ import type { JsonObject } from "@future-agi/omega-core";
 import { shiftBudget } from "./budget.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { DEFAULT_LIMITS } from "./config.ts";
+import type { GivenUpCommenter } from "./issue-comment.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
 import type { Ledger, LedgerEntry } from "./ledger.ts";
 import type { RunNotifier } from "./notify.ts";
@@ -173,6 +174,12 @@ export interface SupervisorOptions {
    * ends. Without it nothing is posted, and one that fails changes nothing for the run.
    */
   readonly notifier?: RunNotifier;
+  /**
+   * Comments on the GitHub issue of an item that was given up for a human, once its pull request
+   * is closed (`commentOnGivenUpIssue`). Without it no comment is written, and one that fails
+   * changes nothing for the item or the run.
+   */
+  readonly issueComment?: GivenUpCommenter;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
   readonly sleep?: StoppableSleep;
@@ -191,7 +198,7 @@ export interface SupervisorResult {
 }
 
 /** How an item ended, as far as the loop reads it. */
-type Ended = Pick<LedgerEntry, "outcome" | "reason">;
+type Ended = Pick<LedgerEntry, "outcome" | "reason" | "reviseRounds" | "lastError" | "pr">;
 
 /** The morning report of a run that ended: where it is, or why there is none. */
 interface Reported {
@@ -499,13 +506,27 @@ export class Supervisor {
     }
     this.#items += 1;
     this.#failures = ended.outcome === "failed" ? this.#failures + 1 : 0;
-    if (ended.outcome === "needs-human") await this.#givenUp(item, ended.reason);
+    if (ended.outcome === "needs-human") await this.#givenUp(item, ended);
     if (this.#failures >= FAILURE_STREAK && this.#open()) await this.#idle();
   }
 
-  /** Tells of an item the ledger holds as left for a human. */
-  #givenUp(item: BacklogItem, reason: string | undefined): Promise<void> {
-    return this.#notify((notifier) => notifier.givenUp({ id: item.id, title: item.title, reason }));
+  /**
+   * Tells of an item the ledger holds as left for a human: on the webhook, and then on its GitHub
+   * issue. The workflow closed its pull request before the ledger entry was written.
+   */
+  async #givenUp(item: BacklogItem, ended: Ended): Promise<void> {
+    const { reason } = ended;
+    await this.#notify((notifier) => notifier.givenUp({ id: item.id, title: item.title, reason }));
+    await this.#commentOnIssue(item, ended);
+  }
+
+  /** The comment on the item's issue. Like a message, it is ignored when it throws. */
+  async #commentOnIssue(item: BacklogItem, ended: Ended): Promise<void> {
+    try {
+      await this.#options.issueComment?.(item, ended);
+    } catch {
+      // The commenter logs what it could not write; the work goes on either way.
+    }
   }
 
   /**

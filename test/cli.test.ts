@@ -137,6 +137,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
           return path;
         },
       },
+      issueComment: async () => {},
       dispose: () => {
         disposed += 1;
       },

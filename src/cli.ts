@@ -290,6 +290,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       // The report is named from the checkout, as it is committed: `reports/<date>.md`.
       report: async () => relative(ctx.cwd, await crew.reporter.write(opened.state)),
       notifier: shiftNotifier(ctx, shift, crew.ledger, write),
+      issueComment: crew.issueComment,
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),
