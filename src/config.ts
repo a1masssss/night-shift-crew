@@ -31,6 +31,12 @@ export type SourceName = (typeof SOURCE_NAMES)[number];
 /** A number for each source that is added to the priority of its items; a source left out adds 0. */
 export type SourceWeights = Readonly<Partial<Record<SourceName, number>>>;
 
+/**
+ * The most items of each source one shift may take; a source left out has no limit. The names are
+ * not checked against the sources: one that matches no source limits nothing.
+ */
+export type SourceLimits = Readonly<Record<string, number>>;
+
 export const SONAR_REGIONS = ["eu", "us"] as const;
 
 export type SonarRegion = (typeof SONAR_REGIONS)[number];
@@ -120,6 +126,12 @@ export interface NightshiftConfig {
    * later. @default no weights
    */
   readonly sourceWeights?: SourceWeights;
+  /**
+   * The most items of a source one shift may take, by the name of the source: a whole number of 0
+   * or more, and 0 takes nothing. The items are counted in the run log, so a restart does not
+   * reset the count. @default no limits
+   */
+  readonly sourceLimits?: SourceLimits;
 }
 
 export const DEFAULT_LIMITS: LimitsConfig = {
@@ -286,7 +298,29 @@ function validateSourceWeights(value: unknown, problems: Problems): SourceWeight
   return weights;
 }
 
-const ROOT_KEYS = ["target", "sonar", "endTime", "limits", "sources", "sourceWeights"];
+/** The limits of `sourceLimits`, with a problem for a value that is no whole number of 0 or more. */
+function validateSourceLimits(value: unknown, problems: Problems): SourceLimits {
+  if (!isRecord(value)) {
+    problems.push("sourceLimits must be an object");
+    return {};
+  }
+  const limits = Object.entries(value).filter(([name, limit]) => {
+    const valid = typeof limit === "number" && Number.isInteger(limit) && limit >= 0;
+    if (!valid) problems.push(`sourceLimits.${name} must be a non-negative integer`);
+    return valid;
+  });
+  return Object.fromEntries(limits) as SourceLimits;
+}
+
+const ROOT_KEYS = [
+  "target",
+  "sonar",
+  "endTime",
+  "limits",
+  "sources",
+  "sourceWeights",
+  "sourceLimits",
+];
 
 /** What the validation of a configuration found. */
 export interface ConfigCheck {
@@ -315,6 +349,9 @@ export function checkConfig(raw: unknown): ConfigCheck {
     ...(root.sourceWeights === undefined
       ? {}
       : { sourceWeights: validateSourceWeights(root.sourceWeights, problems) }),
+    ...(root.sourceLimits === undefined
+      ? {}
+      : { sourceLimits: validateSourceLimits(root.sourceLimits, problems) }),
   };
   return { problems, config: problems.length > 0 ? undefined : config };
 }

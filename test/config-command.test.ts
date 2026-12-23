@@ -185,6 +185,22 @@ test("source weights without a weight are one setting", () => {
   );
 });
 
+test("the source limits are printed only when the file has them, one setting per source", () => {
+  const limited = { ...minimal, sourceLimits: { todo: 2, "github-issues": 0 } };
+  const keys = (raw: unknown) =>
+    Object.keys(configReport(raw, {}).values).filter((key) => key.startsWith("sourceLimits"));
+
+  assert.deepEqual(keys(minimal), []);
+  assert.deepEqual(keys(limited), ["sourceLimits.github-issues", "sourceLimits.todo"]);
+  assert.ok(
+    formatConfig(configReport(limited, {})).includes("sourceLimits.github-issues = 0 (file)"),
+  );
+  assert.deepEqual(configReport({ ...minimal, sourceLimits: {} }, {}).values.sourceLimits, {
+    value: {},
+    source: "file",
+  });
+});
+
 test("every credential is present or missing, and a blank one is missing", () => {
   assert.deepEqual(CREDENTIAL_NAMES, [...Object.values(SECRET_ENV), "NOTIFY_WEBHOOK_URL"]);
   assert.deepEqual(configReport(minimal, {}).credentials, ALL_MISSING);

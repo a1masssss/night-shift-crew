@@ -32,6 +32,8 @@ export const RUN_EVENTS = [
   "budget.exhausted",
   // The last minutes before the end time: no new item starts, and the crew idles to the end.
   "run.winding_down",
+  // A source has had as many items taken as `sourceLimits` allows it in one shift.
+  "source.limit_reached",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

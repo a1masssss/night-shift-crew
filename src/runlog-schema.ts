@@ -117,6 +117,11 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "budget.exhausted": { required: OF_THE_RUN, detail: { runs: "number", limit: "number" } },
   // The minutes before the end time in which no new item starts (`limits.lastStartMinutes`).
   "run.winding_down": { required: OF_THE_RUN, detail: { lastStartMinutes: "number" } },
+  // The source that is skipped from here on, its `sourceLimits` entry and its items taken so far.
+  "source.limit_reached": {
+    required: OF_THE_RUN,
+    detail: { source: "string", limit: "number", taken: "number" },
+  },
   "quality.measured": {
     required: OF_THE_RUN,
     detail: { at: "string", issues: "number?", coverage: "number?" },
