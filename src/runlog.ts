@@ -23,6 +23,9 @@ export const RUN_EVENTS = [
   "backlog.scanned",
   "log.publish.failed",
   "worktree.cleanup.failed",
+  // A hold by the pause file, from its start to the removal of the file.
+  "run.paused",
+  "run.unpaused",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

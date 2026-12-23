@@ -2,6 +2,7 @@ import type { JsonObject } from "@future-agi/omega-core";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
 import type { Ledger } from "./ledger.ts";
+import { holdWhilePaused, type PauseCheck } from "./pause.ts";
 import {
   type IntervalTimers,
   type RunEvent,
@@ -114,6 +115,11 @@ export interface SupervisorOptions {
   readonly idleSleepMs: number;
   /** Fires when the process is asked to stop (SIGTERM). */
   readonly stop?: AbortSignal;
+  /**
+   * True while the pause file is there (`.nightshift/PAUSE`): the item in flight finishes, and no
+   * other starts until the file is gone. @default never
+   */
+  readonly paused?: PauseCheck;
   /** Extra detail for each heartbeat (`Activity.detail`). */
   readonly heartbeatDetail?: () => JsonObject;
   /**
@@ -171,6 +177,7 @@ export class Supervisor {
   readonly #now: () => Date;
   readonly #sleep: StoppableSleep;
   readonly #timers: IntervalTimers;
+  readonly #paused: PauseCheck;
   /** Fires at the end time and on a request to stop: no new work, the step in flight finishes. */
   readonly #drain = new AbortController();
   #items = 0;
@@ -183,6 +190,7 @@ export class Supervisor {
     this.#now = options.now ?? (() => new Date());
     this.#sleep = options.sleep ?? wallSleepUnless;
     this.#timers = options.timers ?? systemTimers;
+    this.#paused = options.paused ?? (() => false);
   }
 
   async run(): Promise<SupervisorResult> {
@@ -252,8 +260,28 @@ export class Supervisor {
     for (const id of this.#options.checkpoints.items()) {
       if (!this.#open()) return;
       const item = this.#inFlight(id);
-      if (item) await this.#runOne(item);
+      if (item) await this.#resume(item);
     }
+  }
+
+  /** An item in flight goes on once no pause file holds the crew, if work may still start then. */
+  async #resume(item: BacklogItem): Promise<void> {
+    await this.#hold();
+    if (this.#open()) await this.#runOne(item);
+  }
+
+  /**
+   * Waits while the pause file is there, between `run.paused` and `run.unpaused` in the log, and
+   * no longer than work may start. The heartbeat is on its own timer and goes on all the while.
+   * True when the crew was held.
+   */
+  #hold(): Promise<boolean> {
+    return holdWhilePaused({
+      paused: this.#paused,
+      open: () => this.#open(),
+      sleep: (ms) => this.#sleep(ms, this.#drain.signal),
+      log: (pauseEvent) => void this.#options.log.append(pauseEvent, { role: "supervisor" }),
+    });
   }
 
   /**
@@ -277,8 +305,9 @@ export class Supervisor {
     while (this.#open()) {
       const next = await this.#next();
       if (!this.#open()) return;
-      if (next) await this.#runOne(next);
-      else await this.#idle();
+      if (!next) await this.#idle();
+      // After a hold the backlog may be another one: it is scanned again before an item starts.
+      else if (!(await this.#hold())) await this.#runOne(next);
     }
   }
 
