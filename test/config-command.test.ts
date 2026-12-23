@@ -4,8 +4,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ConfigError, DEFAULT_LIMITS, SECRET_ENV, SOURCE_NAMES } from "../src/config.ts";
 import {
-  CONFIG_INVALID,
-  CONFIG_OK,
   type ConfigReport,
   CREDENTIAL_NAMES,
   configReport,
@@ -15,6 +13,7 @@ import {
   runConfigCommand,
 } from "../src/config-command.ts";
 import type { EnvSource } from "../src/env.ts";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 
 const MODULE = fileURLToPath(new URL("../src/config-command.ts", import.meta.url));
 
@@ -86,7 +85,7 @@ function jsonOf(raw: unknown, env: EnvSource = {}): ConfigReport {
 test("a valid configuration is one line per setting in sorted key order, then the credentials, exit 0", () => {
   const { exitCode, out, err } = run(minimal);
 
-  assert.equal(exitCode, CONFIG_OK);
+  assert.equal(exitCode, EXIT_CODES.OK);
   assert.deepEqual(out, [
     "endTime = 07:00 (default)",
     "limits.findingsMaxChars = 12000 (default)",
@@ -207,7 +206,7 @@ test("every credential is present or missing, and a blank one is missing", () =>
     "NOTIFY_WEBHOOK_URL: missing",
   ]);
   // A missing credential is not a problem of the configuration.
-  assert.equal(run(minimal).exitCode, CONFIG_OK);
+  assert.equal(run(minimal).exitCode, EXIT_CODES.OK);
 });
 
 test("no value of the environment is printed, as text or as JSON, valid or not", () => {
@@ -231,7 +230,7 @@ test("--json prints one object: valid, problems, values and credentials, and not
     { env: SECRETS, json: true },
   );
 
-  assert.equal(exitCode, CONFIG_OK);
+  assert.equal(exitCode, EXIT_CODES.OK);
   assert.equal(out.length, 1);
   assert.equal(String(out[0]).includes("\n"), false);
   assert.deepEqual(err, []);
@@ -261,8 +260,7 @@ test("--json prints one object: valid, problems, values and credentials, and not
 test("an invalid configuration is every problem on standard error, no setting, exit 78", () => {
   const { exitCode, out, err } = run(broken, { env: { GITHUB_TOKEN: "github-value" } });
 
-  assert.equal(exitCode, CONFIG_INVALID);
-  assert.equal(CONFIG_INVALID, 78);
+  assert.equal(exitCode, EXIT_CODES.CONFIG);
   assert.deepEqual(err, BROKEN_PROBLEMS);
   assert.deepEqual(out, [
     "ANTHROPIC_API_KEY: missing",
@@ -275,7 +273,7 @@ test("an invalid configuration is every problem on standard error, no setting, e
 test("--json prints an invalid configuration as one object too, with no values", () => {
   const { exitCode, out, err } = run(broken, { json: true });
 
-  assert.equal(exitCode, CONFIG_INVALID);
+  assert.equal(exitCode, EXIT_CODES.CONFIG);
   assert.deepEqual(err, []);
   assert.deepEqual(jsonOf(broken), {
     valid: false,
@@ -302,12 +300,12 @@ test("a file that is missing or is not JSON is the problem the loader states", (
   };
 
   const text = runWith(missing, { env: SECRETS });
-  assert.equal(text.exitCode, CONFIG_INVALID);
+  assert.equal(text.exitCode, EXIT_CODES.CONFIG);
   assert.deepEqual(text.err, ["nightshift.config.json does not exist"]);
   assert.equal(text.out.length, 4);
 
   const json = runWith(missing, { json: true });
-  assert.equal(json.exitCode, CONFIG_INVALID);
+  assert.equal(json.exitCode, EXIT_CODES.CONFIG);
   assert.deepEqual(json.err, []);
   assert.deepEqual(JSON.parse(String(json.out[0])), {
     valid: false,

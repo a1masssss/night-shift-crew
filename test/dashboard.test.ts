@@ -5,9 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import {
-  DASHBOARD_FAILED,
   DASHBOARD_HOST,
-  DASHBOARD_OK,
   DASHBOARD_USAGE,
   type DashboardSource,
   type DashboardStatus,
@@ -22,6 +20,7 @@ import {
   runDashboard,
   STATUS_PATH,
 } from "../src/dashboard.ts";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 import type { LedgerEntry, LedgerOutcome } from "../src/ledger.ts";
 import type { RunEvent, RunLogEntry, RunLogFields } from "../src/runlog.ts";
 import type { RunState } from "../src/runstate.ts";
@@ -308,6 +307,7 @@ test("the module imports no file system and names no function that writes", () =
 
   assert.deepEqual(imported, [
     "node:http",
+    "./exit-codes.ts",
     "./ledger.ts",
     "./runlog.ts",
     "./runstate.ts",
@@ -511,7 +511,7 @@ test("the server listens on 127.0.0.1 and the port, prints the URL once and clos
     queueMicrotask(() => running.stop.abort());
   });
 
-  assert.equal(await running.exitCode, DASHBOARD_OK);
+  assert.equal(await running.exitCode, EXIT_CODES.OK);
 
   assert.equal(DASHBOARD_HOST, "127.0.0.1");
   assert.deepEqual(running.server.calls, ["create", "listen 127.0.0.1:8080", "close"]);
@@ -532,23 +532,23 @@ test("a stop asked for before the server listens closes it as soon as it does", 
   const server = fakeServer({ onListen: () => stop.abort() });
   const running = serve(["--port", "65535"], server, undefined, stop);
 
-  assert.equal(await running.exitCode, DASHBOARD_OK);
+  assert.equal(await running.exitCode, EXIT_CODES.OK);
 
   assert.deepEqual(server.calls, ["create", "listen 127.0.0.1:65535", "close"]);
   assert.equal(running.out.length, 1);
 });
 
-test("without a usable port the usage is printed, the exit code is 1 and no server is made", async () => {
+test("without a usable port the usage is printed, the exit code is the one of usage and no server is made", async () => {
   for (const args of [[], ["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "abc"]]) {
     const refused = serve(args);
 
-    assert.equal(await refused.exitCode, DASHBOARD_FAILED, JSON.stringify(args));
+    assert.equal(await refused.exitCode, EXIT_CODES.USAGE, JSON.stringify(args));
     assert.deepEqual(refused.err, [DASHBOARD_USAGE]);
     assert.deepEqual(refused.out, []);
     assert.deepEqual(refused.server.calls, []);
   }
   const fraction = serve(["--port", "80.5"]);
-  assert.equal(await fraction.exitCode, 1);
+  assert.equal(await fraction.exitCode, EXIT_CODES.USAGE);
   assert.deepEqual(fraction.server.calls, []);
   assert.equal(DASHBOARD_USAGE, "Usage: npm run nightshift -- dashboard --port <1-65535>");
 });

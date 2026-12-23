@@ -10,7 +10,6 @@ import {
   DEFAULT_CONFIG_PATH,
   DEFAULT_LIMITS,
   DEFAULT_OMEGA_MODEL,
-  EXIT_CONFIG,
   loadConfig,
   parseConfig,
   readConfigFile,
@@ -453,10 +452,6 @@ test("checkConfig lists every problem without throwing, and gives no settings th
 
 test("checkConfig gives the settings of a valid configuration, defaults filled in", () => {
   assert.deepEqual(checkConfig(minimal), { problems: [], config: parseConfig(minimal) });
-});
-
-test("an unusable configuration is exit code 78", () => {
-  assert.equal(EXIT_CONFIG, 78);
 });
 
 test("readConfigFile gives the JSON of the file as it is, not validated", () => {

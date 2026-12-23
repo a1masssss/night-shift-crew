@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { NightshiftConfig, SecretName } from "./config.ts";
 import { type EnvSource, inspectEnv, pickEnv, SECRET_ENV } from "./env.ts";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import { GITHUB_API_URL, githubHeaders } from "./github.ts";
 import type { Fetch, HttpRequestInit, HttpResponse } from "./http.ts";
 import { QUALITY_GATE_PATH, SONAR_BASE_URLS, sonarHeaders } from "./sonar.ts";
@@ -11,9 +12,6 @@ import type { RunCommand } from "./worktree.ts";
 export const REQUIRED_NODE_VERSION = "22.18.0";
 /** The time limit of one request and of one git query. */
 export const DOCTOR_TIMEOUT_MS = 10_000;
-
-export const DOCTOR_OK = 0;
-export const DOCTOR_FAILED = 1;
 
 /** The result of one check; `reason` says why it failed, and never holds a credential. */
 export interface DoctorCheck {
@@ -45,8 +43,8 @@ export interface DoctorReport {
   readonly checks: readonly DoctorCheck[];
   /** One line per check: `<name>: ok` or `<name>: <reason>`. */
   readonly lines: readonly string[];
-  /** `DOCTOR_OK` when every check passed, else `DOCTOR_FAILED`. */
-  readonly exitCode: number;
+  /** `OK` when every check passed, else `FAILURE`: a missing credential is a failed check too. */
+  readonly exitCode: ExitCode;
 }
 
 const CONFIG_UNUSABLE = "configuration not usable";
@@ -196,7 +194,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   return {
     checks,
     lines: checks.map(formatCheck),
-    exitCode: checks.every((check) => check.ok) ? DOCTOR_OK : DOCTOR_FAILED,
+    exitCode: checks.every((check) => check.ok) ? EXIT_CODES.OK : EXIT_CODES.FAILURE,
   };
 }
 

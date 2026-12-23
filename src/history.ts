@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import { isMissingFile } from "./jsonl.ts";
 import { LEDGER_OUTCOMES, type LedgerOutcome } from "./ledger.ts";
 import { isRestart } from "./restarts.ts";
@@ -11,9 +12,6 @@ export const RUN_LOG_SUFFIX = ".jsonl";
 export const NO_RUNS = "No runs found.";
 /** What a line shows for a time the log does not tell. */
 export const NO_TIME = "-";
-
-export const HISTORY_OK = 0;
-export const HISTORY_FAILED = 1;
 
 const HOUR_MS = 3_600_000;
 
@@ -169,17 +167,17 @@ function historyLines(runs: readonly RunSummary[], json: boolean): string[] {
 
 /**
  * Lists the past runs from their logs, changing nothing, and returns the exit code. A corrupt log
- * is named on standard error and nothing is listed: `HISTORY_FAILED`.
+ * is named on standard error and nothing is listed: `FAILURE`.
  */
-export function runHistory(options: HistoryOptions): number {
+export function runHistory(options: HistoryOptions): ExitCode {
   let runs: RunSummary[];
   try {
     runs = readHistory(options.runsDir);
   } catch (error) {
     if (!(error instanceof CorruptLogError)) throw error;
     options.err(error.message);
-    return HISTORY_FAILED;
+    return EXIT_CODES.FAILURE;
   }
   for (const line of historyLines(runs, options.json ?? false)) options.out(line);
-  return HISTORY_OK;
+  return EXIT_CODES.OK;
 }

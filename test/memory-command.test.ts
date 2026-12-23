@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 import { MEMORY_FILE } from "../src/memory.ts";
 import {
   type LessonStore,
-  MEMORY_FAILED,
-  MEMORY_OK,
   MEMORY_USAGE,
   runMemoryCommand,
   UNDATED,
@@ -73,7 +72,7 @@ test("list prints one line per lesson, oldest first, with the first line of its 
   const { memory, ids } = await store(t, [RECENT, OLD, BOUNDARY, JUST_OVER]);
 
   assert.deepEqual(await run(memory, ["list"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: [
       `${ids[0]}  2026-10-01  lesson,fixed,gate  Coverage on new code must reach 80 percent.`,
       `${ids[1]}  2026-11-23  lesson,fixed,check  Run the formatter after a dependency bump.`,
@@ -89,7 +88,7 @@ test("list --tag keeps the lessons that carry exactly that tag", async (t) => {
   const { memory, ids } = await store(t, [OLD, JUST_OVER, BOUNDARY, RECENT]);
 
   const gate = await run(memory, ["list", "--tag", "gate"]);
-  assert.equal(gate.exitCode, MEMORY_OK);
+  assert.equal(gate.exitCode, EXIT_CODES.OK);
   assert.deepEqual(
     gate.out.map((line) => line.split("  ")[0]),
     [ids[0], ids[3]],
@@ -97,7 +96,7 @@ test("list --tag keeps the lessons that carry exactly that tag", async (t) => {
   // A part of a tag is not the tag, and a tag no lesson carries lists nothing.
   for (const tag of ["gat", "flaky-check"]) {
     assert.deepEqual(await run(memory, ["list", "--tag", tag]), {
-      exitCode: MEMORY_OK,
+      exitCode: EXIT_CODES.OK,
       out: [],
       err: [],
     });
@@ -108,7 +107,7 @@ test("list --json prints one array with the id, the stored date, the tags and th
   const { memory, ids } = await store(t, [OLD, RECENT]);
 
   const all = await run(memory, ["list", "--json"]);
-  assert.equal(all.exitCode, MEMORY_OK);
+  assert.equal(all.exitCode, EXIT_CODES.OK);
   assert.equal(all.out.length, 1);
   assert.deepEqual(JSON.parse(String(all.out[0])), [
     {
@@ -137,9 +136,9 @@ test("list --json prints one array with the id, the stored date, the tags and th
 test("an empty store lists nothing as text and [] as JSON", async (t) => {
   const { memory } = await store(t, []);
 
-  assert.deepEqual(await run(memory, ["list"]), { exitCode: MEMORY_OK, out: [], err: [] });
+  assert.deepEqual(await run(memory, ["list"]), { exitCode: EXIT_CODES.OK, out: [], err: [] });
   assert.deepEqual(await run(memory, ["list", "--json"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: ["[]"],
     err: [],
   });
@@ -149,7 +148,7 @@ test("prune removes the lessons older than the cutoff and keeps the one exactly 
   const { memory, ids } = await store(t, [OLD, JUST_OVER, BOUNDARY, RECENT]);
 
   assert.deepEqual(await run(memory, ["prune", "--older-than", "30"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: [
       `Removed  ${ids[0]}  ${OLD_LINE}`,
       `Removed  ${ids[1]}  ${JUST_OVER_LINE}`,
@@ -168,7 +167,7 @@ test("prune --dry-run names the same lessons and leaves the store as it was", as
   const before = await contents();
 
   assert.deepEqual(await run(memory, ["prune", "--dry-run", "--older-than", "30"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: [
       `Would remove  ${ids[0]}  ${OLD_LINE}`,
       `Would remove  ${ids[1]}  ${JUST_OVER_LINE}`,
@@ -184,7 +183,7 @@ test("prune with no lesson old enough removes nothing and counts zero", async (t
   const before = await contents();
 
   assert.deepEqual(await run(memory, ["prune", "--older-than", "365"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: ["Removed 0 lessons older than 365 days."],
     err: [],
   });
@@ -234,7 +233,7 @@ test("a lesson the store did not remove is not reported as removed", async (t) =
   const gone: LessonStore = { lessons: () => memory.lessons(), forget: async () => false };
 
   assert.deepEqual(await run(gone, ["prune", "--older-than", "30"]), {
-    exitCode: MEMORY_OK,
+    exitCode: EXIT_CODES.OK,
     out: ["Removed 0 lessons older than 30 days."],
     err: [],
   });
@@ -267,7 +266,7 @@ test("a bad --older-than, an unknown flag and an unknown subcommand print the us
   for (const args of bad) {
     assert.deepEqual(
       await run(memory, args),
-      { exitCode: MEMORY_FAILED, out: [], err: [MEMORY_USAGE] },
+      { exitCode: EXIT_CODES.USAGE, out: [], err: [MEMORY_USAGE] },
       args.join(" "),
     );
   }

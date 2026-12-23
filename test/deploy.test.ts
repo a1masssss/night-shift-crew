@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { EXIT_CONFIG, EXIT_OK } from "../src/cli.ts";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 
 /** The `Name=value` settings of a unit file; comments and section headers are left out. */
 function settings(file: string): Map<string, string> {
@@ -19,7 +19,7 @@ test("the service starts the supervisor again after a crash, and not after a fin
 
   assert.equal(unit.get("ExecStart"), "/usr/bin/env node src/cli.ts start");
   assert.equal(unit.get("Restart"), "always");
-  assert.equal(unit.get("RestartPreventExitStatus"), `${EXIT_OK} ${EXIT_CONFIG}`);
+  assert.equal(unit.get("RestartPreventExitStatus"), `${EXIT_CODES.OK} ${EXIT_CODES.CONFIG}`);
   // Never gives up restarting.
   assert.equal(unit.get("StartLimitIntervalSec"), "0");
 });

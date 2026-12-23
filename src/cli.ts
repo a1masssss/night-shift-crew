@@ -5,7 +5,6 @@ import {
   CONFIG_ENV,
   ConfigError,
   DEFAULT_CONFIG_PATH,
-  EXIT_CONFIG,
   loadConfig,
   type NightshiftConfig,
   readConfigFile,
@@ -27,7 +26,8 @@ import {
 import { type DashboardSource, nodeServer, runDashboard, type ServerFactory } from "./dashboard.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
-import { type Env, EnvError, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
+import { type Env, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
+import { EXIT_CODES, type ExitCode, exitCodeFor } from "./exit-codes.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
@@ -47,6 +47,7 @@ import {
   ActivityRunLog,
   pendingItems,
   type SignalSource,
+  type StopOnSignals,
   type StoppableSleep,
   Supervisor,
   type SupervisorResult,
@@ -65,16 +66,7 @@ import { OUT_FLAG, runTimeline } from "./timeline-command.ts";
 import { runVerifyLog } from "./verify-log.ts";
 import type { RunCommand } from "./worktree.ts";
 
-export const EXIT_OK = 0;
-export const EXIT_FAILED = 1;
-export const EXIT_USAGE = 2;
-/**
- * `EX_TEMPFAIL`: another supervisor holds the lock of the checkout, or the lock file cannot be
- * read. Nothing was touched, and a later start gets through once the lock is gone.
- */
-export const EXIT_LOCKED = 75;
-
-export { CONFIG_FLAG, DRY_RUN_FLAG, EXIT_CONFIG, JSON_FLAG };
+export { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG };
 
 export const USAGE = [
   `Usage: npm run nightshift -- <command> [${CONFIG_FLAG} <path>]`,
@@ -114,7 +106,7 @@ export interface CliContext {
   /** Where SIGTERM and SIGINT arrive. */
   readonly signals: SignalSource;
   /** Ends the process at once: what a second stop signal does. */
-  readonly exit: (code: number) => void;
+  readonly exit: (code: ExitCode) => void;
   /** @default the crew on the real services */
   readonly createCrew?: (setup: CrewSetup) => Crew;
   /** Makes the runner of git and npm in a directory. @default an Omega sandbox rooted there */
@@ -177,6 +169,14 @@ function lockOf(ctx: CliContext): LockOptions {
     now: ctx.now,
     isAlive: ctx.isAlive ?? processCheck(),
   };
+}
+
+/**
+ * The request to stop of SIGTERM and SIGINT. A second signal ends the process at once, with
+ * `INTERRUPTED`; the first lets the command end as it should, with the code it returns.
+ */
+function stopOf(ctx: CliContext): StopOnSignals {
+  return stopOnSignals(ctx.signals, () => ctx.exit(EXIT_CODES.INTERRUPTED));
 }
 
 /** Logs the takeover of a stale lock, with the pid and the start time of the supervisor it named. */
@@ -296,11 +296,11 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
 }
 
 /** Prints each source that could not be scanned. The exit code says whether the scan was whole. */
-function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): number {
+function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): ExitCode {
   for (const failure of failures) {
     ctx.err(`The ${failure.source} source failed: ${failure.error}`);
   }
-  return failures.length === 0 ? EXIT_OK : EXIT_FAILED;
+  return failures.length === 0 ? EXIT_CODES.OK : EXIT_CODES.FAILURE;
 }
 
 /**
@@ -308,7 +308,7 @@ function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): nu
  * order. No crew is hired and no run is opened: it calls no model and no Tirion, and writes
  * neither the ledger nor a run log.
  */
-async function startDryRun(ctx: CliContext, staff: Staff): Promise<number> {
+async function startDryRun(ctx: CliContext, staff: Staff): Promise<ExitCode> {
   const { config, env } = staff;
   const scout = createScout({ config, secrets: env, run: runnerFor(ctx, config.target.path) });
   const ledger = new Ledger({ path: statePaths(stateDirOf(ctx)).ledger });
@@ -327,9 +327,9 @@ async function runShifts(
   ctx: CliContext,
   staff: Staff,
   takenOver: LockHolder | undefined,
-): Promise<number> {
+): Promise<ExitCode> {
   const store = new RunStateStore(statePaths(stateDirOf(ctx)).run);
-  const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
+  const stop = stopOf(ctx);
   let recovered = takenOver;
   try {
     for (;;) {
@@ -339,11 +339,11 @@ async function runShifts(
       recovered = undefined;
       if (result.status === "stopped") {
         ctx.out(`Run ${opened.state.runId} stopped; the next start carries on with it.`);
-        return EXIT_OK;
+        return EXIT_CODES.OK;
       }
       finishRun(store, opened.state, ctx.now());
       ctx.out(`Run ${opened.state.runId} finished; items done in this process: ${result.items}.`);
-      if (!overdue) return EXIT_OK;
+      if (!overdue) return EXIT_CODES.OK;
     }
   } finally {
     stop.dispose();
@@ -354,17 +354,17 @@ async function runShifts(
  * `start`: runs the supervisor until the end time. With `--dry-run` it only prints what it would
  * take. Otherwise it takes the supervisor lock before anything touches the run or the ledger: with
  * a live supervisor on the checkout, or a lock that cannot be read, it says so and exits with
- * `EXIT_LOCKED`. The lock is removed when the shifts end as they should, at the end time or on a
+ * `LOCK_HELD`. The lock is removed when the shifts end as they should, at the end time or on a
  * request to stop; a process that crashes or is killed leaves it, and the next start takes it over.
  */
-async function start(ctx: CommandContext, flags: readonly string[]): Promise<number> {
+async function start(ctx: CommandContext, flags: readonly string[]): Promise<ExitCode> {
   const staff = staffOf(ctx);
   if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff);
   const lock = lockOf(ctx);
   const taken = acquireLock(lock);
   if (taken.status === "held") {
     ctx.err(taken.message);
-    return EXIT_LOCKED;
+    return EXIT_CODES.LOCK_HELD;
   }
   const code = await runShifts(
     ctx,
@@ -379,7 +379,7 @@ async function start(ctx: CommandContext, flags: readonly string[]): Promise<num
  * `status`: reads what is on disk; it needs no credential and no running supervisor. With
  * `--json` it prints one JSON object in place of the text.
  */
-function status(ctx: CliContext, flags: readonly string[]): number {
+function status(ctx: CliContext, flags: readonly string[]): ExitCode {
   const paths = statePaths(stateDirOf(ctx));
   const run = new RunStateStore(paths.run).load();
   const now = ctx.now();
@@ -391,24 +391,24 @@ function status(ctx: CliContext, flags: readonly string[]): number {
     now,
   });
   ctx.out(flags.includes(JSON_FLAG) ? formatStatusJson(current) : formatStatus(current, now));
-  return EXIT_OK;
+  return EXIT_CODES.OK;
 }
 
 /**
  * `report`: writes the morning report of the run on disk now, finished or not, and commits and
  * pushes it. The run log belongs to the supervisor: a report asked for by hand logs nothing.
  */
-async function report(ctx: CommandContext): Promise<number> {
+async function report(ctx: CommandContext): Promise<ExitCode> {
   const run = new RunStateStore(statePaths(stateDirOf(ctx)).run).load();
   if (!run) {
     ctx.err("No run yet: there is nothing to report.");
-    return EXIT_FAILED;
+    return EXIT_CODES.FAILURE;
   }
   const staff = staffOf(ctx);
   const crew = hireCrew(ctx, staff, filePublisher(ctx, staff), { log: () => {} });
   try {
     ctx.out(`Wrote ${await crew.reporter.write(run)}`);
-    return EXIT_OK;
+    return EXIT_CODES.OK;
   } finally {
     crew.dispose();
   }
@@ -422,7 +422,7 @@ const SOURCE_SECRETS: Partial<Record<SourceName, SecretName>> = {
 };
 
 /** `scout`: prints the backlog, the most urgent item first, and says which items are done. */
-async function scout(ctx: CommandContext): Promise<number> {
+async function scout(ctx: CommandContext): Promise<ExitCode> {
   const config = loadConfig(ctx.configPath);
   const needed = [...new Set(config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []))];
   // Only the credentials of the enabled sources are asked for, each of them once.
@@ -460,7 +460,7 @@ function usableConfig(ctx: CommandContext): NightshiftConfig | undefined {
  * `doctor`: checks the machine before a shift and prints one line per check. It only reads, and
  * a missing credential or an unusable configuration is a failed check, not a reason to stop.
  */
-async function doctor(ctx: CommandContext): Promise<number> {
+async function doctor(ctx: CommandContext): Promise<ExitCode> {
   const report = await runDoctor({
     ...localMachine(),
     ...ctx.machine,
@@ -475,9 +475,9 @@ async function doctor(ctx: CommandContext): Promise<number> {
 /**
  * `config`: prints every setting with its default filled in, marked by where it came from, and
  * which credentials are set, never their values. An invalid configuration is every problem and
- * `EXIT_CONFIG`. It only reads, and needs no credential.
+ * `CONFIG`. It only reads, and needs no credential.
  */
-function showConfig(ctx: CommandContext, flags: readonly string[]): number {
+function showConfig(ctx: CommandContext, flags: readonly string[]): ExitCode {
   return runConfigCommand({
     read: () => readConfigFile(ctx.configPath),
     env: ctx.env,
@@ -488,7 +488,7 @@ function showConfig(ctx: CommandContext, flags: readonly string[]): number {
 }
 
 /** `history`: lists the past runs from the logs under `runs/`. It only reads, and needs no credential. */
-function history(ctx: CliContext, flags: readonly string[]): number {
+function history(ctx: CliContext, flags: readonly string[]): ExitCode {
   return runHistory({
     runsDir: join(ctx.cwd, RUNS_DIR),
     json: flags.includes(JSON_FLAG),
@@ -501,7 +501,7 @@ function history(ctx: CliContext, flags: readonly string[]): number {
  * `verify-log <file>`: checks every line of a run log against the schema and names the first bad
  * ones by their line numbers. It only reads the file, and needs no credential.
  */
-function verifyLog(ctx: CliContext, args: readonly string[]): number {
+function verifyLog(ctx: CliContext, args: readonly string[]): ExitCode {
   const [file] = args;
   return runVerifyLog({
     file: file === undefined || args.length > 1 ? undefined : resolve(ctx.cwd, file),
@@ -524,8 +524,8 @@ function dashboardSource(ctx: CliContext): DashboardSource {
  * `dashboard --port <n>`: serves the status of the run as a page on `127.0.0.1`, until SIGTERM or
  * SIGINT. It only reads what is on disk, and needs no credential and no running supervisor.
  */
-async function dashboard(ctx: CliContext, args: readonly string[]): Promise<number> {
-  const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
+async function dashboard(ctx: CliContext, args: readonly string[]): Promise<ExitCode> {
+  const stop = stopOf(ctx);
   try {
     return await runDashboard({
       args,
@@ -544,7 +544,7 @@ async function dashboard(ctx: CliContext, args: readonly string[]): Promise<numb
  * `timeline <run-log> --out <file.html>`: writes the items of a run log, their phases and the
  * restarts as one self-contained HTML page. It reads the log alone, and needs no credential.
  */
-function timeline(ctx: CliContext, args: readonly string[]): number {
+function timeline(ctx: CliContext, args: readonly string[]): ExitCode {
   return runTimeline({ args, cwd: ctx.cwd, out: ctx.out, err: ctx.err });
 }
 
@@ -552,7 +552,7 @@ function timeline(ctx: CliContext, args: readonly string[]): number {
  * `memory list` and `memory prune`: lists the lessons the Planner recalls, or removes the old
  * ones, in the memory of the checkout. It needs no credential and no configuration.
  */
-function memory(ctx: CliContext, args: readonly string[]): Promise<number> {
+function memory(ctx: CliContext, args: readonly string[]): Promise<ExitCode> {
   const dir = statePaths(stateDirOf(ctx)).memory;
   return runMemoryCommand({
     args,
@@ -565,7 +565,7 @@ function memory(ctx: CliContext, args: readonly string[]): Promise<number> {
 
 /** A command and what may follow its name. */
 interface Command {
-  readonly run: (ctx: CommandContext, args: readonly string[]) => number | Promise<number>;
+  readonly run: (ctx: CommandContext, args: readonly string[]) => ExitCode | Promise<ExitCode>;
   /** The flags that may follow. @default none */
   readonly flags?: readonly string[];
   /** True for a command that takes arguments of its own, such as a file, and checks them itself. */
@@ -593,16 +593,28 @@ const COMMANDS = new Map<string, Command>([
 const HELP = ["help", "--help", "-h"];
 
 /** Prints the usage: what was asked for on standard output, or the answer to a line that is wrong. */
-function usage(ctx: CliContext, asked: boolean): number {
+function usage(ctx: CliContext, asked: boolean): ExitCode {
   (asked ? ctx.out : ctx.err)(USAGE);
-  return asked ? EXIT_OK : EXIT_USAGE;
+  return asked ? EXIT_CODES.OK : EXIT_CODES.USAGE;
+}
+
+/**
+ * Prints why a command threw and returns the exit code of its error. A configuration or an
+ * environment that cannot be used states its own problems; any other error is named a failure of
+ * the command.
+ */
+function failed(ctx: CliContext, command: string, error: unknown): ExitCode {
+  const code = exitCodeFor(error);
+  const text = error instanceof Error ? error.message : String(error);
+  ctx.err(code === EXIT_CODES.CONFIG ? text : `nightshift ${command} failed: ${text}`);
+  return code;
 }
 
 /**
  * Runs one `nightshift` command and returns the exit code of the process. `--config <path>` is
  * taken out of the line here, once, so every command has it and none parses it.
  */
-export async function main(argv: readonly string[], ctx: CliContext): Promise<number> {
+export async function main(argv: readonly string[], ctx: CliContext): Promise<ExitCode> {
   const line = splitConfigFlag(argv);
   if (!line) return usage(ctx, false);
   const [command = "", ...rest] = line.args;
@@ -614,13 +626,7 @@ export async function main(argv: readonly string[], ctx: CliContext): Promise<nu
     const configPath = resolveConfigPath(line.path, ctx.env, ctx.cwd);
     return await chosen.run({ ...ctx, configPath }, rest);
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof EnvError) {
-      ctx.err(error.message);
-      return EXIT_CONFIG;
-    }
-    const text = error instanceof Error ? error.message : String(error);
-    ctx.err(`nightshift ${command} failed: ${text}`);
-    return EXIT_FAILED;
+    return failed(ctx, command, error);
   }
 }
 

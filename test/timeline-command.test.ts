@@ -2,14 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 import type { RunLogEntry } from "../src/runlog.ts";
-import {
-  parseTimelineArgs,
-  runTimeline,
-  TIMELINE_FAILED,
-  TIMELINE_OK,
-  TIMELINE_USAGE,
-} from "../src/timeline-command.ts";
+import { parseTimelineArgs, runTimeline, TIMELINE_USAGE } from "../src/timeline-command.ts";
 import { NO_ITEMS } from "../src/timeline-html.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -56,7 +51,7 @@ test("the page of a run log is written to the file --out names, and the exit cod
   const page = join(dir, "timeline.html");
 
   assert.deepEqual(timeline(dir, [LOG_NAME, "--out", "timeline.html"]), {
-    exitCode: TIMELINE_OK,
+    exitCode: EXIT_CODES.OK,
     out: [`Wrote ${page}`],
     err: [],
   });
@@ -76,8 +71,8 @@ test("the flag may come first, paths may be absolute, and the same log gives the
   const first = join(dir, "first.html");
   const second = join(dir, "second.html");
 
-  assert.equal(timeline(dir, [LOG_NAME, "--out", first]).exitCode, TIMELINE_OK);
-  assert.equal(timeline(dir, ["--out", second, join(dir, LOG_NAME)]).exitCode, TIMELINE_OK);
+  assert.equal(timeline(dir, [LOG_NAME, "--out", first]).exitCode, EXIT_CODES.OK);
+  assert.equal(timeline(dir, ["--out", second, join(dir, LOG_NAME)]).exitCode, EXIT_CODES.OK);
 
   assert.equal(readFileSync(first, "utf8"), readFileSync(second, "utf8"));
 });
@@ -87,7 +82,7 @@ test("a file that is already there is overwritten", (t) => {
   const page = join(dir, "timeline.html");
   writeFileSync(page, "what was here before");
 
-  assert.equal(timeline(dir, [LOG_NAME, "--out", page]).exitCode, TIMELINE_OK);
+  assert.equal(timeline(dir, [LOG_NAME, "--out", page]).exitCode, EXIT_CODES.OK);
 
   const html = readFileSync(page, "utf8");
   assert.ok(html.startsWith("<!doctype html>"));
@@ -98,13 +93,13 @@ test("an empty log, and one without an item, give a page that says so and exit c
   for (const lines of [[], [line("20:00:00", "run.started"), "not json"]]) {
     const dir = checkout(t, lines);
 
-    assert.equal(timeline(dir, [LOG_NAME, "--out", "empty.html"]).exitCode, TIMELINE_OK);
+    assert.equal(timeline(dir, [LOG_NAME, "--out", "empty.html"]).exitCode, EXIT_CODES.OK);
 
     assert.ok(readFileSync(join(dir, "empty.html"), "utf8").includes(NO_ITEMS));
   }
 });
 
-test("arguments that do not name one log and one page are one usage line and exit code 1", (t) => {
+test("arguments that do not name one log and one page are one usage line and the exit code of usage", (t) => {
   const dir = checkout(t);
 
   for (const args of [
@@ -115,7 +110,7 @@ test("arguments that do not name one log and one page are one usage line and exi
     [LOG_NAME, "other.jsonl", "--out", "timeline.html"],
   ]) {
     assert.deepEqual(timeline(dir, args), {
-      exitCode: TIMELINE_FAILED,
+      exitCode: EXIT_CODES.USAGE,
       out: [],
       err: [TIMELINE_USAGE],
     });
@@ -138,7 +133,7 @@ test("a log that cannot be read is one line on standard error, exit code 1 and n
   ] as const) {
     const { exitCode, out, err } = timeline(dir, [name, "--out", page]);
 
-    assert.equal(exitCode, TIMELINE_FAILED);
+    assert.equal(exitCode, EXIT_CODES.FAILURE);
     assert.deepEqual(out, []);
     assert.equal(err.length, 1);
     assert.match(String(err[0]), new RegExp(`^Cannot read the run log .*: ${code}`));
@@ -153,7 +148,7 @@ test("a page that cannot be written is one line on standard error and exit code 
 
   const { exitCode, out, err } = timeline(dir, [LOG_NAME, "--out", page]);
 
-  assert.equal(exitCode, TIMELINE_FAILED);
+  assert.equal(exitCode, EXIT_CODES.FAILURE);
   assert.deepEqual(out, []);
   assert.equal(err.length, 1);
   assert.ok(err[0]?.startsWith(`Cannot write the timeline ${page}: ENOENT`), err[0]);
@@ -165,7 +160,7 @@ test("the page is never written over the run log it is made from", (t) => {
   const log = join(dir, LOG_NAME);
 
   assert.deepEqual(timeline(dir, [LOG_NAME, "--out", log]), {
-    exitCode: TIMELINE_FAILED,
+    exitCode: EXIT_CODES.FAILURE,
     out: [],
     err: [`The timeline cannot be written over the run log ${log}.`],
   });
