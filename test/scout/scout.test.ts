@@ -277,12 +277,15 @@ const TODO_TEST = readFileSync(
   "utf8",
 );
 
-/** A source file one line longer than a file may be by default. */
-const LONG_FILE = "export {};\n".repeat(301);
+/**
+ * A source file one line longer than a file may be by default, whose first line exports a
+ * function with no doc comment.
+ */
+const LONG_FILE = `export function list() {}\n${"export {};\n".repeat(300)}`;
 
 /**
  * The checkout's files: one test file, a copy of it in a worktree of the crew, and one source
- * file that is too long.
+ * file that is too long and has an undocumented export.
  */
 function fakeFiles() {
   const repo = resolve("/repo");
@@ -305,7 +308,7 @@ function fakeFiles() {
 }
 
 /**
- * The target repository as the eight sources see it: two APIs, two programs, a report and the
+ * The target repository as the nine sources see it: two APIs, two programs, a report and the
  * files of the checkout.
  */
 function fakeTarget() {
@@ -391,9 +394,10 @@ test("the scout of a configuration scans every enabled source", async () => {
       [3, "skipped-tests", "Enable 1 test marked skip or todo in test/list.test.ts"],
       [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
       [4, "long-files", "Split src/list.ts along its responsibilities"],
+      [5, "undocumented-exports", "Add doc comments to 1 export in src/list.ts"],
     ],
   );
-  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 8);
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 9);
   assert.match(
     String(backlog.items.find((found) => found.id === "github-ci-5-abc123")?.detail),
     /Failed jobs: test$/,
@@ -410,9 +414,11 @@ test("the scout of a configuration scans every enabled source", async () => {
     ],
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
-  // The copy in the crew's worktrees directory is not read.
+  // The copy in the crew's worktrees directory is not read, and the source file is read twice:
+  // for its length and for its exports.
   assert.deepEqual(read, [
     join(resolve("/repo"), "test", "list.test.ts"),
+    join(resolve("/repo"), "src", "list.ts"),
     join(resolve("/repo"), "src", "list.ts"),
   ]);
 });
@@ -439,6 +445,7 @@ test("the scout of a configuration orders the backlog by its source weights", as
       [3, "todo"],
       [3, "skipped-tests"],
       [4, "long-files"],
+      [5, "undocumented-exports"],
     ],
   );
 });

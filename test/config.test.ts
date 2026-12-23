@@ -109,7 +109,9 @@ test("a findings cap that is not a positive whole number of characters is reject
   }
 });
 
-test("the long files are a source, the last one, on unless the sources say otherwise", () => {
+test("the undocumented exports are a source, the last one, on unless the sources say otherwise", () => {
+  const name = "undocumented-exports";
+
   assert.deepEqual(SOURCE_NAMES, [
     "sonar",
     "github-issues",
@@ -119,7 +121,20 @@ test("the long files are a source, the last one, on unless the sources say other
     "skipped-tests",
     "dependencies",
     "long-files",
+    name,
   ]);
+  assert.ok(parseConfig(minimal).sources.includes(name));
+  assert.deepEqual(parseConfig({ ...minimal, sources: [name] }).sources, [name]);
+  assert.deepEqual(parseConfig({ ...minimal, sources: [name, "long-files", "todo"] }).sources, [
+    "todo",
+    "long-files",
+    name,
+  ]);
+  assert.equal(parseConfig({ ...minimal, sources: ["todo"] }).sources.includes(name), false);
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights: { [name]: -1 } }), []);
+});
+
+test("the long files are a source, on unless the sources say otherwise", () => {
   assert.ok(parseConfig(minimal).sources.includes("long-files"));
   assert.deepEqual(parseConfig({ ...minimal, sources: ["long-files"] }).sources, ["long-files"]);
   assert.deepEqual(parseConfig({ ...minimal, sources: ["long-files", "todo"] }).sources, [
@@ -222,7 +237,7 @@ test("reports every problem at once", () => {
     "limits.reviseRounds must be a positive integer",
     "limits.gatePollSeconds must be a positive integer",
     "limits.maxSupersteps must be a positive integer",
-    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies, long-files',
+    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies, long-files, undocumented-exports',
   ]);
 });
 

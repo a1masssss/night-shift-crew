@@ -29,6 +29,7 @@
     "todo",
     "skipped-tests",
     "dependencies",
-    "long-files"
+    "long-files",
+    "undocumented-exports"
   ]
 }

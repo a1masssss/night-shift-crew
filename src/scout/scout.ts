@@ -33,6 +33,7 @@ import { skippedTestsSource } from "./skipped-tests.ts";
 import { sonarSource } from "./sonar.ts";
 import type { WorkSource } from "./source.ts";
 import { todoSource } from "./todo.ts";
+import { undocumentedExportsSource } from "./undocumented-exports.ts";
 
 export const SCOUT_WORKFLOW_ID = "nightshift-scout";
 
@@ -272,6 +273,11 @@ const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
     longFilesSource({
       repoPath: setup.config.target.path,
       maxLines: setup.config.limits.longFileLines,
+      ...(setup.files ? { files: setup.files } : {}),
+    }),
+  "undocumented-exports": (setup) =>
+    undocumentedExportsSource({
+      repoPath: setup.config.target.path,
       ...(setup.files ? { files: setup.files } : {}),
     }),
 };

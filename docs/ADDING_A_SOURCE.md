@@ -138,6 +138,7 @@ Pick a value by where the new work belongs among what the sources yield today:
 | 2 | SonarQube `MINOR` issues and `LOW` hotspots |
 | 3 | SonarQube `INFO` issues, files with low coverage, `FIXME` comments, test files with skipped or todo tests |
 | 4 | `TODO` comments, outdated dependencies, files that are too long |
+| 5 | Files with exported symbols that have no doc comment |
 
 ## Registering a source in the config
 
@@ -156,7 +157,7 @@ Pick a value by where the new work belongs among what the sources yield today:
 5. **Enable it, in `nightshift.config.json`.** Without a `sources` setting every source is on. The file in this repository lists its sources, so add the name there:
 
    ```json
-   "sources": ["sonar", "github-issues", "github-ci", "coverage", "todo", "skipped-tests", "dependencies", "long-files"]
+   "sources": ["sonar", "github-issues", "github-ci", "coverage", "todo", "skipped-tests", "dependencies", "long-files", "undocumented-exports"]
    ```
 
 6. **Update what lists the sources.** The `sources` row of the configuration table and the Scout paragraph in `README.md`, the list under "Work sources (Scout)" in `docs/SPEC.md`, and the tests that spell the names out: `test/config.test.ts` expects the problem message that lists every name, and `test/scout/scout.test.ts` scans every source of a configuration against one fake target.
