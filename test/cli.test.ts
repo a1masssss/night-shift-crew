@@ -1017,6 +1017,38 @@ test("verify-log checks a run log against the schema and names its bad lines", a
   assert.match(USAGE, /^ {2}verify-log <file> /m);
 });
 
+test("timeline writes a run log as one HTML page, without a run, a configuration or a credential", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const usage = "Usage: npm run nightshift -- timeline <run-log> --out <file.html>";
+  const log = new RunLog({ dir: join(dir, "runs"), runId: "night-1", now: fakeClock() });
+  log.append("item.started", { item: ITEM.id, role: "supervisor", detail: { title: ITEM.title } });
+  log.append("step.started", { item: ITEM.id, role: "planner", detail: { step: "plan" } });
+  log.append("step.finished", { item: ITEM.id, role: "planner", detail: { step: "plan" } });
+  const page = join(dir, "timeline.html");
+
+  // Relative paths are ones in the checkout.
+  const argv = ["timeline", "runs/night-1.jsonl", "--out", "timeline.html"];
+  assert.equal(await main(argv, context), EXIT_OK);
+  assert.deepEqual(out.splice(0), [`Wrote ${page}`]);
+  const html = readFileSync(page, "utf8");
+  assert.ok(html.includes(`<span class="item-id">${ITEM.id}</span>`));
+  assert.equal(html.split('<rect class="seg phase-plan"').length - 1, 1);
+  assert.deepEqual(err, []);
+
+  // Without a log or without --out nothing is written, and the exit code is 1.
+  rmSync(page);
+  assert.equal(await main(["timeline", log.path], context), EXIT_FAILED);
+  assert.equal(await main(["timeline", "--out", page], context), EXIT_FAILED);
+  assert.deepEqual(err.splice(0), [usage, usage]);
+  assert.equal(await main(["timeline", "runs/night-0.jsonl", "--out", page], context), EXIT_FAILED);
+  assert.equal(err.length, 1);
+  assert.match(String(err[0]), /^Cannot read the run log .*night-0\.jsonl: ENOENT/);
+  assert.equal(existsSync(page), false);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.match(USAGE, /^ {2}timeline <run-log> --out <file\.html> /m);
+});
+
 /** Every file under a directory with its text, to show that a command wrote nothing. */
 function filesOf(dir: string): Record<string, string> {
   const paths = readdirSync(dir, { recursive: true, withFileTypes: true })

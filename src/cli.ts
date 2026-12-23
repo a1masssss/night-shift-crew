@@ -52,6 +52,7 @@ import {
   processCheck,
   releaseLock,
 } from "./supervisor-lock.ts";
+import { OUT_FLAG, runTimeline } from "./timeline-command.ts";
 import { runVerifyLog } from "./verify-log.ts";
 import type { RunCommand } from "./worktree.ts";
 
@@ -84,6 +85,7 @@ export const USAGE = [
   `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
   "  verify-log <file>  check every line of a run log against the schema",
   "  dashboard --port <n>  serve the run status on 127.0.0.1, changing nothing",
+  `  timeline <run-log> ${OUT_FLAG} <file.html>  write a run log as one HTML timeline page`,
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -477,6 +479,14 @@ async function dashboard(ctx: CliContext, args: readonly string[]): Promise<numb
   }
 }
 
+/**
+ * `timeline <run-log> --out <file.html>`: writes the items of a run log, their phases and the
+ * restarts as one self-contained HTML page. It reads the log alone, and needs no credential.
+ */
+function timeline(ctx: CliContext, args: readonly string[]): number {
+  return runTimeline({ args, cwd: ctx.cwd, out: ctx.out, err: ctx.err });
+}
+
 /** A command and what may follow its name. */
 interface Command {
   readonly run: (ctx: CliContext, args: readonly string[]) => number | Promise<number>;
@@ -499,6 +509,7 @@ const COMMANDS = new Map<string, Command>([
   ["history", { run: history, flags: [JSON_FLAG] }],
   ["verify-log", { run: verifyLog, operands: true }],
   ["dashboard", { run: dashboard, operands: true }],
+  ["timeline", { run: timeline, operands: true }],
 ]);
 
 const HELP = ["help", "--help", "-h"];

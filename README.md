@@ -76,6 +76,7 @@ npm run nightshift -- report    # write the morning report now
 npm run nightshift -- history   # list the past runs, one line each (--json: as one JSON array)
 npm run nightshift -- verify-log runs/<run-id>.jsonl   # check every line of a run log against the schema
 npm run nightshift -- dashboard --port 8080   # serve the run status as a page on 127.0.0.1
+npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write a run log as one HTML timeline page
 ```
 
 `status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
@@ -87,6 +88,8 @@ npm run nightshift -- dashboard --port 8080   # serve the run status as a page o
 `history` reads every `runs/*.jsonl` and prints one line per run, in the order of the file names: the run id, the times of its first and last log line, the hours between them, the restarts, and the items merged, failed and left for a human. `history --json` prints the same as one JSON array. A last line cut short by a kill is left out; any other line that is not JSON is an error that names the file and the line, and the command exits with 1.
 
 `verify-log <file>` checks every line of a run log against the schema in `src/runlog-schema.ts`: the event is a known one, its required fields are there, and they and the fields of its `detail` have the right types. It prints the first 10 bad lines as `line <n>: <reason>`, then how many there are in all, and exits with 1; it also exits with 1 when the file is not named or cannot be read. Fields the schema does not name are allowed. It only reads and needs no credential.
+
+`timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it exits with 1, writing nothing, when the log or `--out` is not named or the log cannot be read.
 
 ### Status for other tools
 
@@ -233,7 +236,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history`, `verify-log` and `dashboard` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history`, `verify-log`, `dashboard` and `timeline` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ## What a night leaves behind
 
