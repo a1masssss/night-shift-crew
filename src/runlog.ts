@@ -26,6 +26,8 @@ export const RUN_EVENTS = [
   // A hold by the pause file, from its start to the removal of the file.
   "run.paused",
   "run.unpaused",
+  // The lock of a supervisor that is gone, taken over at the start of this one.
+  "lock.recovered",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

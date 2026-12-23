@@ -51,6 +51,7 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
   "worktree.cleanup.failed": { ...SUPERVISOR, item: ITEM, detail: { error: "Not a worktree" } },
   "run.paused": SUPERVISOR,
   "run.unpaused": SUPERVISOR,
+  "lock.recovered": { ...SUPERVISOR, detail: { pid: 4242, startedAt: "2026-12-22T19:00:00.000Z" } },
   "quality.measured": { role: "reporter", detail: { at: "start", issues: 12, coverage: 91.4 } },
   "report.written": {
     role: "reporter",

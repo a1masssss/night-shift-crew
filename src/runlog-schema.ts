@@ -90,6 +90,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "worktree.cleanup.failed": FAILURE,
   "run.paused": HOLD,
   "run.unpaused": HOLD,
+  // The pid and the start time of the supervisor whose lock was taken over.
+  "lock.recovered": { required: OF_THE_RUN, detail: { pid: "number", startedAt: "string" } },
   "quality.measured": {
     required: OF_THE_RUN,
     detail: { at: "string", issues: "number?", coverage: "number?" },
