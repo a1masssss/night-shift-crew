@@ -11,6 +11,46 @@ Two tools carry the work:
 
 Nothing merges until SonarQube passes it.
 
+## The hackathon run
+
+The unattended run of this submission is run `night-20261222T214349Z`. Its run log is [runs/night-20261222T214349Z.jsonl](runs/night-20261222T214349Z.jsonl) and its morning report is [reports/2026-12-23.md](reports/2026-12-23.md). The target repository was this one: the crew worked through the backlog of its own code.
+
+Every number in this table is counted from the run log.
+
+| | The unattended window | The whole log |
+| --- | --- | --- |
+| From | `run.resumed` at 2026-12-22T22:12:59Z | `run.started` at 2026-12-22T21:43:49Z |
+| To | `run.finished` at 2026-12-23T07:01:00Z | the same line |
+| Items merged | 55 | 57 |
+| Items failed | 2 | 2 |
+| Items left for a human | 0 | 0 |
+| `heartbeat` lines | 527 | 543 |
+| `run.resumed` lines | 1, the one that opens the window | 3 |
+| `human.input.requested` lines | 0 | 0 |
+
+- **Unattended for 8 hours 48 minutes.** From the `run.resumed` at 22:12:59Z to the `run.finished` at 07:01:00Z the supervisor ran under systemd as one process that nobody touched. The log has no `run.resumed` after 22:12:59Z, and the 527 heartbeats of the window are never more than 61 seconds apart. The journal of systemd on the server, which is not in the repository, says the same: the unit started at 22:12:56Z, was never restarted and exited at 07:01:01Z.
+- **No human input was requested.** There is no `human.input.requested` line in the whole log, and the report's headline has `Human input requested: 0`.
+- **Two items failed, both in the window.** In the words of the report, `github-issue-69` could not be pushed, and `github-issue-70` was still not green at the gate after 2 revise rounds. No item was left for a human.
+- **Open SonarQube issues went from 3 to 0** between the two `quality.measured` lines of the log.
+
+### Before the unattended window
+
+The same log holds 29 minutes that were not unattended. The operator started the run by hand at 21:43:49Z, killed the process with `kill -9` twice on purpose to check the pull-the-plug recovery, and restarted it once more to move it under systemd. Each restart is a `run.resumed` line:
+
+| `run.resumed` | What the operator did | What the log shows |
+| --- | --- | --- |
+| 22:04:04Z | First `kill -9`. | The last line before it is a heartbeat at 21:52:49Z, in the `code` step of the second item. The process stayed down for 11 minutes, while build step 7 ran (21:53:28Z to 22:03:29Z in [docs/build-log/build.log](docs/build-log/build.log)). This restart did not resume the item from a checkpoint: its `item.started` has `resumed: false` and its `plan` step ran a second time. No pull request had been opened for it. |
+| 22:06:09Z | Second `kill -9`. | The last line before it is a heartbeat at 22:05:04Z, again in the `code` step of that item. Its `item.started` has `resumed: true`: `code` ran again, `plan` did not, and the item merged as pull request 16 at 22:10:15Z. |
+| 22:12:59Z | Stopped the process and started it as the systemd unit. | The last line before it is the `step.started` of `verify` of the third item, at 22:12:45Z. Its `item.started` has `resumed: true`: `verify` ran again, the finished `plan` and `code` did not, and the item merged as pull request 27 at 22:14:42Z. |
+
+Two of the 57 merged items were merged before the window opened: pull request 1 at 21:49:42Z, before the first kill, and pull request 16.
+
+### The issues filed during the run
+
+At about 23:37Z, during the run, the operator filed 40 more GitHub issues labelled `night-shift` into the backlog, without touching the running process. The log brackets it: the `backlog.scanned` line at 23:35:15Z counts 13 items and the next one, at 23:40:04Z, counts 52, with one item finished in between. The crew picked the new issues up by itself on its next scans. When the run reached its end time 10 items were still pending, by the last scan at 06:59:57Z.
+
+Who wrote this repository, and which AI tools were used for what, is in [How it was built](#how-it-was-built) and [Other AI tools used](#other-ai-tools-used).
+
 ## How a night goes
 
 | Role | Runs as | Job |
@@ -52,6 +92,37 @@ The supervisor can be killed at any moment with `kill -9`. Started again, it car
 - **Service.** A systemd unit with `Restart=always` starts the supervisor again after a crash.
 
 A kill-and-resume test (`test/kill-resume.test.ts`) kills a workflow mid-step in a child process and asserts that finished steps are not repeated and that the ledger has exactly one entry per item.
+
+### Pull-the-plug test
+
+To try it on a real shift, start one, kill it while an item is in flight, and start it again. The credentials and the configuration are the ones of the [Quick start](#quick-start).
+
+```sh
+set -a; . ./.env; set +a
+npm run nightshift -- start &            # start a shift
+npm run nightshift -- status             # repeat until it names a current item and a step
+pkill -9 -f "node src/cli.ts start"      # pull the plug while that item is in flight
+npm run nightshift -- start              # start again
+```
+
+Then look in the run log, `runs/<run-id>.jsonl`; `status` prints the run id. `<item-id>` is the item that was in flight.
+
+```sh
+log=runs/<run-id>.jsonl
+grep -c '"event":"run.resumed"' "$log"                           # one per restart
+grep '"event":"item.started"' "$log" | grep '"resumed":true'     # the item in flight, taken up again
+grep '"item":"<item-id>"' "$log" | grep '"event":"step\.'         # its steps, in order
+grep -o '"item":"[^"]*"' .nightshift/ledger.jsonl | sort | uniq -d   # prints nothing
+```
+
+- **`run.resumed`** is the first line the second process writes, in the same log: the run goes on, it does not start over.
+- **`item.started` with `resumed: true`** follows it, for the item that was in flight. An item killed during `plan`, before its first checkpoint, has `resumed: false` and plans again.
+- **Finished steps are not repeated.** After the `run.resumed` the item has a `step.started` for the step that was running when the process died, which has two `step.started` lines and one `step.finished`, and for the steps after it. The steps that had a `step.finished` before the kill do not start again. A revise round does run `code`, `verify`, `open_pr` and `gate` again; that is the workflow, not the restart.
+- **One ledger entry per item.** `.nightshift/ledger.jsonl` has one line for the item once it is finished, and no item twice.
+
+The run log of the hackathon run has two such restarts to read, at 22:06:09Z and 22:12:59Z; see [Before the unattended window](#before-the-unattended-window).
+
+`test/kill-resume.test.ts` does the same without a real service, for a kill in each step of the workflow: a child process runs one item on the fakes and kills itself with SIGKILL mid-step, a second one finishes the item, and the test asserts that no finished step ran again and that the ledger has exactly one entry. `node --test test/kill-resume.test.ts` runs it alone.
 
 ## Quick start
 
@@ -420,6 +491,40 @@ The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.night
 The Planner agent carries an Omega memory policy. Before it writes a brief, the runtime searches the store with the work item's text and adds the matching lessons to the agent's context, at most five. The Planner only reads the memory, and recalling costs no model call.
 
 The store is encrypted at rest by Omega's default, with a key file beside it. Deleting `.nightshift/memory/` makes the crew forget.
+
+## How it was built
+
+The project was written by Tirion, Sonar's coding agent, running headless with `tirion --prompt`: one run per step of the build order in [docs/SPEC.md](docs/SPEC.md), on the model `claude-fable-5-2`. [docs/build-log/](docs/build-log/) holds the evidence, copied from the operator's `~/builds` directory:
+
+| File | What it is |
+| --- | --- |
+| [build.sh](docs/build-log/build.sh) | The driver script: it writes the prompt of a step, runs `tirion --prompt` on it and logs the exit code. |
+| `step<n>.prompt.md` | The prompt of step `n`, as it was sent. |
+| `step<n>.result.json` | Tirion's result file of step `n`: its own summary of the step in `final_text`, and the token usage in `usage`. |
+| [build.log](docs/build-log/build.log) | The timing log: when each step started and ended, and its exit code. |
+
+Each step took one attempt and ended with exit code 0. The times are from `build.log`, the tokens from `usage.session` of each result file; most of the input tokens were read from the prompt cache.
+
+| Step | Started (UTC) | Ended (UTC) | Input tokens | Output tokens |
+| --- | --- | --- | ---: | ---: |
+| 1 | 2026-12-22 20:00:30 | 20:12:57 | 3,294,167 | 61,987 |
+| 2 | 2026-12-22 20:12:57 | 20:35:29 | 8,234,661 | 123,182 |
+| 3 | 2026-12-22 20:35:29 | 20:52:35 | 4,039,098 | 104,985 |
+| 4 | 2026-12-22 20:52:35 | 21:04:57 | 3,610,545 | 63,974 |
+| 5 | 2026-12-22 21:04:57 | 21:24:11 | 6,908,540 | 111,150 |
+| 6 | 2026-12-22 21:24:11 | 21:42:20 | 8,783,298 | 103,710 |
+| 7 | 2026-12-22 21:53:28 | 22:03:29 | 3,098,640 | 44,110 |
+| 8 | 2026-12-23 12:15:46 | 12:22:17 | 2,759,457 | 26,905 |
+| All | | | 40,728,406 | 640,003 |
+
+- **Steps 7 and 8 had no step to implement.** The build order in `docs/SPEC.md` has six steps. For steps 7 and 8 the driver script sent the same generic prompt, "Implement step 7" and "Implement step 8", and Tirion chose the hardening work itself from the evidence of the live run. Step 7 gave each worktree its own dependencies and named the refused commands in the Coder's prompt, after two Tirion runs of the run's second item had failed on a permission. Step 8, the morning after the night, made the gate wait for the commit that was pushed, the defect that had cost `github-issue-70`. Both summaries say so in their first lines.
+- **The model.** The result files record 316 model requests: 308 on `claude-fable-5-2`, and one in each step on `claude-haiku-5-5`, which Tirion makes itself in its `memory_extraction` lane.
+- **During the night every code change was again written by Tirion**, started by the Omega crew as a CLI subagent. The run log has a `tirion.started` line for each of those runs, 71 in all.
+
+## Other AI tools used
+
+- **Claude Code (Anthropic)** was used by the operator for planning, where it wrote [docs/SPEC.md](docs/SPEC.md) and [AGENTS.md](AGENTS.md); for setting up the server, the SonarQube Cloud project and the tokens; for starting and watching the headless Tirion runs; and for filing the backlog issues. It did not write the code in `src/` or `test/`.
+- **The Omega agents** (Planner, Gatekeeper reviewer, Reporter) call `claude-fable-5-2` through the Anthropic API. The model is set with `OMEGA_MODEL` in the environment of the server, which is not in the repository; without it the code's default is `anthropic:claude-sonnet-5-5`.
 
 ## Development
 
