@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
 import { CheckpointStore } from "./checkpoint.ts";
 import {
@@ -254,6 +254,12 @@ export function createCrew(setup: CrewSetup): Crew {
     ledger,
     reviseRounds: config.limits.reviseRounds,
     budget: { itemMinutes: config.limits.itemMinutes, readLog: setup.readLog ?? (() => []) },
+    findings: {
+      maxChars: config.limits.findingsMaxChars,
+      evidenceDir: paths.tirion,
+      // The state directory is `.nightshift` in the checkout: the prompt names the file from there.
+      root: dirname(setup.stateDir),
+    },
     remember: (learned) => memory.learn(learned),
     log: setup.log,
   };

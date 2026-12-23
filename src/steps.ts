@@ -1,5 +1,6 @@
 import type { JsonObject } from "@future-agi/omega-core";
 import { activeMinutes } from "./duration.ts";
+import { type FindingsCap, findingsForPrompt } from "./findings-cap.ts";
 import { type BacklogItem, itemFromJson } from "./item.ts";
 import { isRecord } from "./jsonl.ts";
 import type { Ledger, LedgerEntry, LedgerOutcome, LedgerRecord } from "./ledger.ts";
@@ -85,6 +86,11 @@ export interface TaskDeps {
   readonly reviseRounds: number;
   /** The time budget of an item. Without one, only the revise rounds limit an item. */
   readonly budget?: TimeBudget;
+  /**
+   * The cap on the findings in a revise prompt, and where their full text goes. Without one the
+   * prompt carries the findings as `revise` handed them over.
+   */
+  readonly findings?: FindingsCap;
   /** Keeps what an item taught the crew, for the briefs of later nights (`CrewMemory.learn`). */
   readonly remember?: (learned: Learned) => Promise<void>;
   readonly log?: StepLog;
@@ -168,8 +174,19 @@ const CODER_RULES = [
   "- Commit your work with imperative commit messages. Do not push and do not open a pull request.",
 ].join("\n");
 
-/** What Tirion is asked: the brief on the first round, the reason for the revision after it. */
-export function coderPrompt(item: BacklogItem, brief: string, feedback: unknown): string {
+/** Makes the feedback of a revise round fit its prompt; given the text and the round. */
+export type FitFeedback = (feedback: string, round: number) => string;
+
+/**
+ * What Tirion is asked: the brief on the first round, the reason for the revision after it. `fit`
+ * is applied to the feedback of a revision, which goes in whole without it.
+ */
+export function coderPrompt(
+  item: BacklogItem,
+  brief: string,
+  feedback: unknown,
+  fit: FitFeedback = (whole) => whole,
+): string {
   const revise = record(feedback);
   const cause = revise?.cause as ReviseCause | undefined;
   if (!revise || !cause || !(cause in REVISE_INTRO)) {
@@ -180,12 +197,20 @@ export function coderPrompt(item: BacklogItem, brief: string, feedback: unknown)
       CODER_RULES,
     ].join("\n\n");
   }
+  const round = count(revise.round);
   return [
-    `Revise round ${count(revise.round)} for the work item: ${item.title} (${item.id}).`,
-    `${REVISE_INTRO[cause]}\n${text(revise.feedback)}`,
+    `Revise round ${round} for the work item: ${item.title} (${item.id}).`,
+    `${REVISE_INTRO[cause]}\n${fit(text(revise.feedback), round)}`,
     "Fix this on the same branch, keeping to the task brief.",
     CODER_RULES,
   ].join("\n\n");
+}
+
+/** The cap of the crew on the feedback of an item's revise prompts; none without `deps.findings`. */
+function feedbackCap(deps: TaskDeps, item: string): FitFeedback | undefined {
+  const { findings } = deps;
+  if (!findings) return undefined;
+  return (feedback, round) => findingsForPrompt(findings, { item, round, text: feedback });
 }
 
 /** `code`: Tirion implements the brief, or the revision, in the item's worktree. */
@@ -202,7 +227,7 @@ export async function codeStep(deps: TaskDeps, input: JsonObject): Promise<JsonO
   const result = await deps.coder.run({
     item: item.id,
     label: `round-${round}`,
-    prompt: coderPrompt(item, text(input.brief), feedback),
+    prompt: coderPrompt(item, text(input.brief), feedback, feedbackCap(deps, item.id)),
     worktree,
     ...(resume === "" ? {} : { resume }),
   });

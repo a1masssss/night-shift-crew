@@ -63,6 +63,11 @@ export interface LimitsConfig {
   readonly maxSupersteps: number;
   /** Sleep before a rescan when the backlog is empty. */
   readonly idleSleepSeconds: number;
+  /**
+   * Characters of the findings a revise round puts in the Coder's prompt. Longer findings keep
+   * their head and their tail, and the full text goes to a file the prompt names.
+   */
+  readonly findingsMaxChars: number;
 }
 
 /** The non-secret settings in `nightshift.config.json`. */
@@ -91,6 +96,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   gatePollSeconds: 30,
   maxSupersteps: 128,
   idleSleepSeconds: 300,
+  findingsMaxChars: 12000,
 };
 
 export const DEFAULT_END_TIME = "07:00";
