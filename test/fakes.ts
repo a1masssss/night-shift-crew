@@ -6,6 +6,7 @@ import { type BacklogItem, itemBranch, itemSlug } from "../src/item.ts";
 import { isMissingFile, JsonlFile } from "../src/jsonl.ts";
 import { Ledger } from "../src/ledger.ts";
 import type { CrewMemory } from "../src/memory.ts";
+import type { RebaseResult } from "../src/rebase.ts";
 import { CONVENTIONS_INSTRUCTIONS } from "../src/roles/gatekeeper.ts";
 import { plannerAgent } from "../src/roles/planner.ts";
 import { RunLog } from "../src/runlog.ts";
@@ -32,12 +33,29 @@ export const CONVENTION = "Tests replace the outside world with fakes.";
 /** The files the fake git names for the branch of every item. */
 export const CHANGED_FILES: readonly string[] = ["src/list.ts", "test/list.test.ts"];
 
+/** The commit the fake branch of every item is at, until a fake rebase moves it. */
+export const HEAD = "1111111";
+
+/** What the fake rebase answers when its script says nothing: the branch is on top of main. */
+export const UP_TO_DATE: RebaseResult = { status: "up-to-date", head: HEAD };
+
+/** A rebase that moved the branch off `HEAD`. */
+export const REBASED: RebaseResult = { status: "rebased", head: "2222222", previous: HEAD };
+
+/** One answer of the fake rebase: a result, or the fetch of main failing. */
+export type FakeRebase = RebaseResult | "fetch-failed";
+
 /** The result of each call of a step, by the number of calls that finished before it; true when absent. */
 export interface WorldScript {
   readonly code?: readonly boolean[];
   readonly verify?: readonly boolean[];
   readonly gate?: readonly boolean[];
   readonly merge?: readonly boolean[];
+  /**
+   * With it the crew rebases before `open_pr` and before `merge`, as in production; an answer
+   * that is absent is `UP_TO_DATE`. Without it the task has no rebase at all.
+   */
+  readonly rebase?: readonly FakeRebase[];
   /** A step whose fake throws. */
   readonly throwAt?: string;
 }
@@ -199,7 +217,16 @@ export class FakeWorld {
     },
   };
 
+  /** The rebase onto `origin/main`, answered from the script. */
+  readonly rebase = async (worktree: string): Promise<RebaseResult> =>
+    this.call("rebase", { worktree }, (finished) => {
+      const answer = this.#script.rebase?.[finished] ?? UP_TO_DATE;
+      if (answer === "fetch-failed") throw new Error("git fetch of origin/main failed: no route");
+      return answer;
+    });
+
   readonly gatekeeper: Gatekeeper = {
+    push: async ({ branch, lease }) => this.call("push", { branch, lease }, () => undefined),
     openPr: async ({ branch, rounds }) =>
       this.call("open_pr", { branch, rounds }, () => {
         const existing = this.state().prs[branch];
@@ -294,6 +321,7 @@ export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): Task
     gatekeeper: world.gatekeeper,
     ledger,
     reviseRounds: 3,
+    ...(fixture.script?.rebase ? { rebase: world.rebase } : {}),
     budget: { itemMinutes: fixture.itemMinutes ?? 90, readLog: () => runLog.entries() },
     evidenceDir: join(dir, "tirion"),
     ...(memory ? { remember: (learned: Learned) => memory.learn(learned) } : {}),

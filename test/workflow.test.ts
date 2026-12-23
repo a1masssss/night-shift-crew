@@ -5,15 +5,19 @@ import { test } from "node:test";
 import { activeMinutes } from "../src/duration.ts";
 import { Ledger } from "../src/ledger.ts";
 import { CrewMemory } from "../src/memory.ts";
+import type { RebaseResult } from "../src/rebase.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import { runTask, STEP_ROLES, stepDuration, TASK_STEPS } from "../src/workflow.ts";
 import type { Workspace } from "../src/worktree.ts";
 import {
   BRIEF,
+  HEAD,
   ITEM,
   logWorked,
+  REBASED,
   type TaskFixture,
   taskFixture,
+  UP_TO_DATE,
   type WorldScript,
 } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
@@ -778,6 +782,173 @@ test("with the default budget the same resumed item goes on to the merge", async
   assert.equal(result.entry?.outcome, "merged");
   assert.deepEqual(second.world.startsOf("give_up"), []);
 });
+
+const CONFLICT: RebaseResult = { status: "conflict", files: ["src/list.ts", "test/list.test.ts"] };
+
+test("a branch on top of origin/main goes to the merge as before, with no push of its own", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), { script: { rebase: [] } });
+
+  await runTask(options);
+
+  // The rebase runs in the item's worktree before open_pr and before merge, and changes nothing.
+  assert.deepEqual(world.started(), [
+    "plan",
+    "code",
+    "verify",
+    "rebase",
+    "open_pr",
+    "gate",
+    "rebase",
+    "merge",
+  ]);
+  assert.deepEqual(
+    world.startsOf("rebase").map((call) => call.worktree),
+    ["/worktrees/todo-1", "/worktrees/todo-1"],
+  );
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 0);
+  assert.equal(world.state().merges, 1);
+});
+
+test("a conflict with origin/main before open_pr goes to the coder and opens no pull request", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), { script: { rebase: [CONFLICT] } });
+
+  await runTask(options);
+
+  // No pull request in the round of the conflict: the next round opens the first one.
+  assert.deepEqual(world.started().slice(0, 7), [
+    "plan",
+    "code",
+    "verify",
+    "rebase",
+    "code",
+    "verify",
+    "rebase",
+  ]);
+  assert.deepEqual(world.started().slice(7), ["open_pr", "gate", "rebase", "merge"]);
+  const prompt = String(world.startsOf("code")[1]?.prompt);
+  assert.match(prompt, /^Revise round 1 /);
+  assert.match(prompt, /Your branch conflicts with the latest `origin\/main`/);
+  assert.ok(
+    prompt.includes(
+      "Rebasing onto origin/main stops on conflicts in these files:\n- src/list.ts\n- test/list.test.ts\n\nFix this",
+    ),
+    prompt,
+  );
+  assert.equal(world.state().opened, 1);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("a conflict with origin/main before merge goes to the coder and merges nothing", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), {
+    script: { rebase: [UP_TO_DATE, CONFLICT] },
+  });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started().slice(3), [
+    ...["rebase", "open_pr", "gate", "rebase"],
+    ...["code", "verify", "rebase", "open_pr", "gate", "rebase", "merge"],
+  ]);
+  assert.match(
+    String(world.startsOf("code")[1]?.prompt),
+    /- src\/list\.ts\n- test\/list\.test\.ts/,
+  );
+  // The merge was asked for once, after the round that resolved the conflict, on the same PR.
+  assert.equal(world.startsOf("merge").length, 1);
+  assert.equal(world.state().opened, 1);
+  assert.equal(world.state().merges, 1);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("a branch the rebase moved before merge is pushed and waits for the gate again", async (t) => {
+  const { world, ledger, runLog, options } = taskFixture(tempDir(t), {
+    script: { rebase: [UP_TO_DATE, REBASED] },
+  });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started().slice(3), [
+    "rebase",
+    "open_pr",
+    "gate",
+    "rebase",
+    "push",
+    "gate",
+    "merge",
+  ]);
+  // Pushed over the commit the gate had analysed, and over no other.
+  assert.deepEqual(world.startsOf("push"), [
+    { step: "push", phase: "start", branch: "night/todo-1", lease: HEAD },
+  ]);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 0);
+  const gates = runLog.entries().filter((entry) => entry.event.startsWith("gate."));
+  assert.deepEqual(
+    gates.map((entry) => entry.event),
+    ["gate.passed", "gate.passed"],
+  );
+});
+
+test("a rebased branch the gate then refuses is revised, not merged", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), {
+    script: { rebase: [UP_TO_DATE, REBASED], gate: [true, false] },
+  });
+
+  await runTask(options);
+
+  assert.deepEqual(world.started().slice(6, 11), ["rebase", "push", "gate", "code", "verify"]);
+  assert.match(String(world.startsOf("code")[1]?.prompt), /quality gate. Findings:\nfinding 2/);
+  assert.equal(world.startsOf("merge").length, 1);
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("a conflict at the revise limit leaves the item for a human, its pull request closed", async (t) => {
+  const { world, ledger, options } = taskFixture(tempDir(t), {
+    // One pull request and a red gate, then a branch that conflicts in every round after it.
+    script: { gate: [false], rebase: [UP_TO_DATE, CONFLICT, CONFLICT, CONFLICT] },
+  });
+
+  await runTask(options);
+
+  assert.equal(world.startsOf("code").length, 4);
+  assert.equal(world.startsOf("open_pr").length, 1);
+  assert.equal(world.startsOf("merge").length, 0);
+  const reason = "Not green after 3 revise rounds: the branch conflicted with origin/main";
+  // The pull request of the first round is closed, though the last rounds never reached it.
+  assert.deepEqual(world.startsOf("give_up"), [{ step: "give_up", phase: "start", pr: 1, reason }]);
+  assert.deepEqual(world.state().prs["night/todo-1"], { number: 1, open: false, merged: false });
+  const entry = ledger.get("todo-1");
+  assert.equal(entry?.outcome, "needs-human");
+  assert.equal(entry?.reason, reason);
+  assert.equal(entry?.pr, "https://github.example/pull/1");
+  assert.equal(entry?.reviseRounds, 3);
+  assert.match(String(entry?.lastError), /^Rebasing onto origin\/main stops on conflicts/);
+});
+
+for (const [step, rebase] of [
+  ["open_pr", ["fetch-failed"]],
+  ["merge", [UP_TO_DATE, "fetch-failed"]],
+] as const) {
+  test(`a fetch of main that fails before ${step} fails the step and counts no revise round`, async (t) => {
+    const { world, ledger, options } = taskFixture(tempDir(t), { script: { rebase } });
+
+    await runTask(options);
+
+    assert.equal(world.started().at(-1), "rebase");
+    assert.equal(world.startsOf("code").length, 1);
+    assert.equal(world.startsOf(step).length, 0);
+    assert.deepEqual(world.startsOf("give_up"), []);
+    const entry = ledger.get("todo-1");
+    assert.equal(entry?.outcome, "failed");
+    assert.equal(entry?.reason, `The ${step} step failed`);
+    assert.match(String(entry?.lastError), /git fetch of origin\/main failed/);
+    assert.equal(entry?.reviseRounds, undefined);
+  });
+}
 
 test("every step has a role for the run log", () => {
   assert.deepEqual(Object.keys(STEP_ROLES), [...TASK_STEPS]);

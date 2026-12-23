@@ -286,6 +286,30 @@ test("the push sends the branch with a credential that is in no argument", () =>
   assert.deepEqual(args.slice(0, 4), gitCredentialArgs());
 });
 
+test("the push of a rebased branch goes over the commit that was pushed before, and no other", async () => {
+  const { gatekeeper, calls, pushes } = setup();
+  const ref = `refs/heads/${BRANCH}`;
+
+  await gatekeeper.push({ branch: BRANCH, worktree: WORKTREE, lease: "abc1234" });
+
+  assert.deepEqual(pushArgs(REMOTE, BRANCH, "abc1234"), [
+    ...gitCredentialArgs(),
+    "push",
+    `--force-with-lease=${ref}:abc1234`,
+    REMOTE,
+    `${ref}:${ref}`,
+  ]);
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(pushes[0]?.args, pushArgs(REMOTE, BRANCH, "abc1234"));
+  assert.deepEqual(pushes[0]?.options, {
+    cwd: WORKTREE,
+    timeoutMs: 300_000,
+    env: { GITHUB_TOKEN: TOKEN, GIT_TERMINAL_PROMPT: "0" },
+  });
+  // A push and nothing else: the pull request is not looked for and its comment is not touched.
+  assert.deepEqual(calls, []);
+});
+
 test("a git command reaches GitHub with the token in its environment only", () => {
   assert.deepEqual(gitCredentialEnv(TOKEN), { GITHUB_TOKEN: TOKEN, GIT_TERMINAL_PROMPT: "0" });
   assert.ok(!gitCredentialArgs().join(" ").includes(TOKEN));

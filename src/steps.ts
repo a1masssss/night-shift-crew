@@ -5,6 +5,7 @@ import { type FindingsCap, findingsForPrompt } from "./findings-cap.ts";
 import { type BacklogItem, itemFromJson } from "./item.ts";
 import { isRecord } from "./jsonl.ts";
 import type { Ledger, LedgerEntry, LedgerOutcome, LedgerRecord } from "./ledger.ts";
+import { MAIN_REF, type RebaseResult } from "./rebase.ts";
 import type { RunEvent, RunLogEntry, RunLogFields } from "./runlog.ts";
 import type { Coder } from "./tirion.ts";
 import type { Workspace } from "./worktree.ts";
@@ -44,6 +45,14 @@ export interface OpenPrRequest {
   readonly rounds: number;
 }
 
+/** What the Gatekeeper pushes a branch from once the crew has rebased it. */
+export interface PushRequest {
+  readonly branch: string;
+  readonly worktree: string;
+  /** The commit the branch was at before the rebase: what the remote branch must still hold. */
+  readonly lease: string;
+}
+
 /** What the workflow needs from the Gatekeeper; every call is safe to repeat. */
 export interface Gatekeeper {
   /**
@@ -51,6 +60,8 @@ export interface Gatekeeper {
    * pull request's one summary comment is written or brought up to date.
    */
   openPr(request: OpenPrRequest): Promise<OpenedPullRequest>;
+  /** Pushes a branch the crew rebased, over the commit that was pushed before and no other. */
+  push(request: PushRequest): Promise<void>;
   /** Waits for the quality gate and the checks of the pull request, up to its timeout. */
   gate(request: { readonly item: BacklogItem; readonly pr: PullRequestRef }): Promise<GateResult>;
   /** Merges the pull request unless it is merged already. */
@@ -85,6 +96,12 @@ export interface TaskDeps {
   readonly ledger: Ledger;
   /** Revise rounds before an item is left for a human. */
   readonly reviseRounds: number;
+  /**
+   * Rebases the branch checked out in a worktree onto the latest `origin/main`
+   * (`rebaseOntoMain`), before `open_pr` and before `merge`. It rejects when it could not tell,
+   * as when the fetch fails. Without one a branch is pushed and merged as the Coder left it.
+   */
+  readonly rebase?: (worktree: string) => Promise<RebaseResult>;
   /** The time budget of an item. Without one, only the revise rounds limit an item. */
   readonly budget?: TimeBudget;
   /**
@@ -105,7 +122,13 @@ export interface TaskDeps {
 }
 
 /** Why an item went back to the Coder. */
-export type ReviseCause = "tirion" | "check" | "gate";
+export type ReviseCause = "tirion" | "check" | "conflict" | "gate";
+
+/** What sends an item to `revise`: the cause, and what the Coder is told of it. */
+interface SentBack {
+  readonly cause: ReviseCause;
+  readonly feedback: string;
+}
 
 /** What an item that needed a revision taught the crew, for its memory. */
 export interface Learned {
@@ -168,6 +191,7 @@ function requirePullRequest(value: unknown, step: string): PullRequestRef {
 const REVISE_INTRO: Record<ReviseCause, string> = {
   tirion: "Your previous run on this item ended with an error:",
   check: "`npm run check` fails on your branch. The end of its output:",
+  conflict: `Your branch conflicts with the latest \`${MAIN_REF}\`. The crew fetched it and tried \`git rebase ${MAIN_REF}\`, which it aborted, so your worktree is as you left it. Rebase the branch onto \`${MAIN_REF}\` yourself, without a fetch, and resolve the conflicts:`,
   gate: "The pull request did not pass the quality gate. Findings:",
 };
 
@@ -259,10 +283,59 @@ export async function verifyStep(deps: TaskDeps, input: JsonObject): Promise<Jso
   return { passed: result.passed, output: clip(result.output) };
 }
 
-/** `open_pr`: push the branch and open the pull request, or reuse the one that exists. */
+/** What a step said when it sent the item to `revise` itself; undefined when it did not. */
+function sentBack(value: unknown): SentBack | undefined {
+  const step = record(value);
+  const cause = step?.cause as ReviseCause | undefined;
+  if (!step || !cause || !(cause in REVISE_INTRO)) return undefined;
+  return { cause, feedback: text(step.feedback) };
+}
+
+/** The files of a conflict with `origin/main`, as the Coder is told them. */
+export function conflictFeedback(files: readonly string[]): string {
+  return [
+    `Rebasing onto ${MAIN_REF} stops on conflicts in these files:`,
+    ...files.map((file) => `- ${file}`),
+  ].join("\n");
+}
+
+/** How a branch stands against `origin/main` once `syncWithMain` is done. */
+interface Synced {
+  /** The commit the branch was at, when the rebase moved it. */
+  readonly movedFrom?: string;
+  /** The conflict that stopped the rebase, as `revise` hands it to the Coder. */
+  readonly conflict?: SentBack;
+}
+
+/**
+ * The one check `open_pr` and `merge` both start with: the branch of the Coder's last run is
+ * rebased onto the latest `origin/main` in its worktree (`deps.rebase`). A branch that conflicts
+ * never gets a verdict of the gate, so the conflict goes to the Coder as a revise round. A rebase
+ * that could not tell, as when the fetch fails, throws: the step fails and no round is counted.
+ */
+async function syncWithMain(
+  deps: TaskDeps,
+  code: Record<string, unknown> | undefined,
+): Promise<Synced> {
+  if (!deps.rebase) return {};
+  const result = await deps.rebase(text(code?.worktree));
+  if (result.status === "conflict") {
+    return { conflict: { cause: "conflict", feedback: clip(conflictFeedback(result.files)) } };
+  }
+  return result.status === "rebased" ? { movedFrom: result.previous } : {};
+}
+
+/**
+ * `open_pr`: rebase the branch onto the latest `origin/main`, push it and open the pull request,
+ * or reuse the one that exists. A branch that conflicts is not pushed (`opened: false`) and the
+ * item goes to `revise`; the pull request of an earlier pass stays in the output for the steps
+ * that close or record it.
+ */
 export async function openPrStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
   const code = record(input.code);
+  const { conflict } = await syncWithMain(deps, code);
+  if (conflict) return { ...pullRequest(input.previous), opened: false, ...conflict };
   const pr = await deps.gatekeeper.openPr({
     item,
     branch: text(code?.branch),
@@ -278,7 +351,7 @@ export async function openPrStep(deps: TaskDeps, input: JsonObject): Promise<Jso
       detail: { number: pr.number, url: pr.url },
     });
   }
-  return { number: pr.number, url: pr.url, created: pr.created };
+  return { number: pr.number, url: pr.url, created: pr.created, opened: true };
 }
 
 /** `gate`: the SonarQube quality gate and the GitHub checks of the pull request. */
@@ -296,10 +369,41 @@ export async function gateStep(deps: TaskDeps, input: JsonObject): Promise<JsonO
   return { green: result.green, summary: result.summary, findings: clip(result.findings) };
 }
 
-/** `merge`: merge the green pull request. */
+/** What a gate that is not green hands to the Coder: its findings, or else its one line. */
+function gateFeedback(gate: Record<string, unknown> | undefined): string {
+  return text(gate?.findings) || text(gate?.summary);
+}
+
+/**
+ * Brings the branch onto the latest `origin/main` before its merge. A branch the rebase moved is
+ * pushed and waits for the gate once more, so no commit is merged that the gate has not analysed.
+ * Returns why the item goes to `revise` instead of being merged: a conflict, or that second gate.
+ * A step killed after the rebase finds the branch up to date when it runs again and merges the
+ * pull request as the gate last saw it, which the Gatekeeper checks for itself.
+ */
+async function syncBeforeMerge(deps: TaskDeps, input: JsonObject): Promise<SentBack | undefined> {
+  const code = record(input.code);
+  const { conflict, movedFrom } = await syncWithMain(deps, code);
+  if (conflict || movedFrom === undefined) return conflict;
+  await deps.gatekeeper.push({
+    branch: text(code?.branch),
+    worktree: text(code?.worktree),
+    lease: movedFrom,
+  });
+  const gate = await gateStep(deps, input);
+  return gate.green === true ? undefined : { cause: "gate", feedback: gateFeedback(gate) };
+}
+
+/**
+ * `merge`: rebase the branch of the green pull request onto the latest `origin/main`, then merge
+ * it. A branch that conflicts, or one the rebase moved and the gate then refused, is not merged
+ * and goes to `revise` (`revise: true`).
+ */
 export async function mergeStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
   const pr = requirePullRequest(input.pr, "merge");
+  const back = await syncBeforeMerge(deps, input);
+  if (back) return { merged: false, revise: true, ...back };
   const result = await deps.gatekeeper.merge({ item, pr });
   if (result.merged) {
     deps.log?.("pr.merged", {
@@ -316,9 +420,10 @@ export async function mergeStep(deps: TaskDeps, input: JsonObject): Promise<Json
 
 /**
  * Which step sent the item to `revise`, and what it said. The steps run in order in every pass,
- * so the first one that did not succeed is the one that ran last.
+ * so the first one that did not succeed is the one that ran last: what `merge` said counts only
+ * after a green gate, since `merge` did not run in a pass whose gate was red.
  */
-function reviseReason(input: JsonObject): { cause: ReviseCause; feedback: string } {
+function reviseReason(input: JsonObject): SentBack {
   const code = record(input.code);
   if (code?.ok !== true) {
     const fallback = `Tirion exited with code ${count(code?.exitCode)}`;
@@ -327,13 +432,15 @@ function reviseReason(input: JsonObject): { cause: ReviseCause; feedback: string
   const verify = record(input.verify);
   if (verify?.passed !== true) return { cause: "check", feedback: text(verify?.output) };
   const gate = record(input.gate);
-  return { cause: "gate", feedback: text(gate?.findings) || text(gate?.summary) };
+  const merge = gate?.green === true ? sentBack(input.merge) : undefined;
+  return sentBack(input.pr) ?? merge ?? { cause: "gate", feedback: gateFeedback(gate) };
 }
 
 /** Each cause in a few words, for a reason and a lesson. */
 export const CAUSE_TEXT: Record<ReviseCause, string> = {
   tirion: "Tirion failed",
   check: "npm run check failed",
+  conflict: `the branch conflicted with ${MAIN_REF}`,
   gate: "the quality gate did not pass",
 };
 
