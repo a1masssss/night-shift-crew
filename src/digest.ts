@@ -251,9 +251,10 @@ function reasonLine(group: ReasonGroup): string {
   return `- ${group.items.length} × ${group.reason} (${items})`;
 }
 
-function stepLine(step: SlowStep, index: number): string {
+/** A step as one line of the numbered list; `rank` is its place in it, from 1. */
+function stepLine(step: SlowStep, rank: number): string {
   const took = formatDuration(step.durationMs);
-  return `${index + 1}. \`${step.step}\` of \`${step.item}\` in ${step.runId}: ${took}`;
+  return `${rank}. \`${step.step}\` of \`${step.item}\` in ${step.runId}: ${took}`;
 }
 
 /** The digest as Markdown. The same digest gives the same text, which ends with a newline. */
@@ -266,12 +267,13 @@ export function renderDigest(digest: Digest): string {
     work.failed,
     work.needsHuman,
   ]);
+  const steps = digest.slowestSteps.map((step, index) => stepLine(step, index + 1));
   const parts = [
     `# Night shift digest ${digest.date}`,
     `The last ${plural(digest.days, "day")}, from ${digest.from} to ${digest.to}.`,
     section("Merges per night", table(["Night", ...outcomes], nightRows(digest.nights)), NO_NIGHTS),
     section("Give-up reasons", digest.reasons.map(reasonLine), NO_REASONS),
-    section("Slowest steps", digest.slowestSteps.map(stepLine), NO_STEPS),
+    section("Slowest steps", steps, NO_STEPS),
     section(
       "Sources that produced the most work",
       table(["Source", "Items", ...outcomes], sources),
