@@ -1425,6 +1425,58 @@ test("a comment on the issue that throws changes nothing for the run", async (t)
   assert.deepEqual(thrown.calls, quiet.calls);
 });
 
+test("the remote branch of an item that is merged or left for a human is deleted last, and no other", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const order: string[] = [];
+  const fixture = setup(t, {
+    ...MIXED_NIGHT,
+    options: {
+      notifier,
+      issueComment: async (work) => void order.push(`comment ${work.id}`),
+      // What the ledger and the messages hold by then says where in the run the delete is asked for.
+      deleteBranch: async (work) =>
+        void order.push(
+          `delete ${work.id}: ${fixture.ledger.get(work.id)?.outcome}, ${told.length} told`,
+        ),
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 3 });
+  // After the ledger entry, the message and the comment; the item that failed keeps its branch.
+  assert.deepEqual(order, [
+    "comment a",
+    "delete a: needs-human, 2 told",
+    "delete b: merged, 2 told",
+  ]);
+  assert.equal(fixture.ledger.get("c")?.outcome, "failed");
+});
+
+test("a branch delete that throws changes nothing for the run", async (t) => {
+  const quiet = setup(t, MIXED_NIGHT);
+  const expected = await quiet.supervisor.run();
+  const outcomes = (ledger: Ledger) => ledger.entries().map((entry) => entry.outcome);
+  const asked: string[] = [];
+
+  // One that throws, which the real one never does.
+  const thrown = setup(t, {
+    ...MIXED_NIGHT,
+    options: {
+      deleteBranch: (work) => {
+        asked.push(work.id);
+        return Promise.reject(new Error("GitHub is down"));
+      },
+    },
+  });
+
+  assert.deepEqual(await thrown.supervisor.run(), expected);
+  assert.deepEqual(asked, ["a", "b"]);
+  assert.deepEqual(outcomes(thrown.ledger), outcomes(quiet.ledger));
+  assert.deepEqual(thrown.events(), quiet.events());
+  assert.deepEqual(thrown.calls, quiet.calls);
+});
+
 test("a run without a publisher or a Reporter still finishes", async (t) => {
   const dir = tempDir(t);
   const now = () => new Date(START);

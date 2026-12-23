@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
+import { type BranchRemover, deleteItemBranch } from "./branches.ts";
 import { CheckpointStore } from "./checkpoint.ts";
 import { type EnvSettings, type NightshiftConfig, type Secrets, STATE_DIR } from "./config.ts";
 import { recordConventions } from "./conventions.ts";
@@ -132,6 +133,8 @@ export interface Crew {
   readonly reporter: Pick<Reporter, "baseline" | "write">;
   /** Comments on the GitHub issue of an item that was left for a human, once and no more. */
   readonly issueComment: GivenUpCommenter;
+  /** Deletes the remote branch of an item that was merged or left for a human. */
+  readonly deleteBranch: BranchRemover;
   /** Releases what the crew holds, such as the subagent supervisor. */
   dispose(): void;
 }
@@ -320,6 +323,7 @@ export function createCrew(setup: CrewSetup): Crew {
     runItem,
     reporter: crewReporter(setup, { tirionDir: paths.tirion, github, ledger, scout, providers }),
     issueComment: (item, end) => commentOnGivenUpIssue({ github, item, end, log: setup.log }),
+    deleteBranch: (item) => deleteItemBranch({ github, item, log: setup.log }),
     dispose: tirion.dispose,
   };
 }

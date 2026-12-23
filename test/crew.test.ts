@@ -327,6 +327,62 @@ test("a crew comments on the GitHub issue of an item left for a human, with its 
   assert.deepEqual(events, []);
 });
 
+test("a crew deletes the remote branch of an item with its token, and logs the one it cannot", async (t) => {
+  const dir = tempDir(t);
+  const world = new FakeWorld(dir);
+  const ref = "https://api.github.com/repos/acme/app/git/refs/heads/night/todo-1";
+  const { fetch, requests } = fakeFetch({
+    [`DELETE ${ref}`]: [
+      { status: 204 },
+      { status: 422, json: { message: "Reference does not exist" } },
+      { status: 502, text: "bad gateway" },
+    ],
+  });
+  const logged: unknown[] = [];
+  const crew = createCrew({
+    config: configFor(join(dir, "repo")),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    reportsDir: join(dir, "reports"),
+    log: (event, fields) => void logged.push([event, fields]),
+    providers: [world.model],
+    coder: world.coder,
+    fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+  });
+  t.after(() => crew.dispose());
+
+  // Deleted, then already gone: both are a success, and neither is logged.
+  await crew.deleteBranch(ITEM);
+  await crew.deleteBranch(ITEM);
+  assert.deepEqual(logged, []);
+  await crew.deleteBranch(ITEM);
+
+  assert.deepEqual(
+    requests.map((request) => `${request.method} ${request.url}`),
+    Array(3).fill(`DELETE ${ref}`),
+  );
+  assert.equal(requests[0]?.headers.Authorization, "Bearer github-credential");
+  assert.deepEqual(logged, [
+    [
+      "worktree.cleanup.failed",
+      {
+        item: "todo-1",
+        role: "supervisor",
+        detail: {
+          error:
+            "Remote branch night/todo-1 not deleted: GitHub DELETE /repos/acme/app/git/refs/heads/night/todo-1 failed: 502 bad gateway",
+        },
+      },
+    ],
+  ]);
+});
+
 test("what the cleanup of a finished item cannot remove is in the run log", async (t) => {
   const dir = tempDir(t);
   const logged: { event: RunEvent; detail: unknown }[] = [];

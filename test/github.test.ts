@@ -11,7 +11,7 @@ import {
   SOURCE_LABEL_PREFIX,
   sourceLabel,
 } from "../src/github.ts";
-import type { Fetch } from "../src/http.ts";
+import { type Fetch, HttpError } from "../src/http.ts";
 import { type FakeReply, fakeFetch } from "./helpers.ts";
 
 const REPO = "https://api.github.com/repos/acme/app";
@@ -82,6 +82,76 @@ test("an open pull request wins over a merged one, and a closed one does not cou
     headSha: "sha6",
   });
   assert.equal(await none.github.findPullRequest("night/todo-1"), undefined);
+});
+
+test("the branches under a prefix are listed by name, page after page", async () => {
+  const full = Array.from({ length: 100 }, (_, index) => ({ name: `night/item-${index}` }));
+  const { github, requests } = client({
+    "&page=1": { json: full },
+    // What has no name, or another start, is left out.
+    "&page=2": { json: [{ name: "main" }, { name: "night/last" }, {}, "noise", { name: "night" }] },
+  });
+
+  const branches = await github.branches("night/");
+
+  assert.equal(branches.length, 101);
+  assert.deepEqual(branches.slice(-2), ["night/item-99", "night/last"]);
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url]),
+    [
+      ["GET", `${REPO}/branches?per_page=100&page=1`],
+      ["GET", `${REPO}/branches?per_page=100&page=2`],
+    ],
+  );
+});
+
+test("every pull request of a branch is listed, whatever its state, and no other branch's", async () => {
+  const closed = apiPr(5, { state: "closed" });
+  const merged = apiPr(6, { state: "closed", merged_at: "2026-12-22T21:00:00Z" });
+  const other = apiPr(8, { head: { ref: "night/todo-10", sha: "sha8" } });
+  const { github, requests } = client({ "/pulls?": { json: [closed, merged, apiPr(7), other] } });
+
+  const pulls = await github.pullRequests("night/todo-1");
+
+  assert.deepEqual(
+    pulls.map((pr) => [pr.number, pr.state, pr.merged]),
+    [
+      [5, "closed", false],
+      [6, "closed", true],
+      [7, "open", false],
+    ],
+  );
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [`${REPO}/pulls?head=acme%3Anight%2Ftodo-1&state=all&per_page=100&page=1`],
+  );
+});
+
+test("a branch is deleted by its reference, and a refusal is an error with its status", async () => {
+  const ref = "/git/refs/heads/night/todo-1";
+  const { github, requests } = client({
+    [`DELETE ${REPO}${ref}`]: [
+      { status: 204 },
+      { status: 422, json: { message: "Reference does not exist" } },
+    ],
+  });
+
+  assert.equal(await github.deleteBranch("night/todo-1"), undefined);
+  await assert.rejects(
+    github.deleteBranch("night/todo-1"),
+    (error) => error instanceof HttpError && error.status === 422,
+  );
+  // Each part of the name is encoded, and the slash between two parts is not.
+  await assert.rejects(github.deleteBranch("night/a b"), /heads\/night\/a%20b failed: 404/);
+
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [
+      ["DELETE", `${REPO}${ref}`, undefined],
+      ["DELETE", `${REPO}${ref}`, undefined],
+      ["DELETE", `${REPO}/git/refs/heads/night/a%20b`, undefined],
+    ],
+  );
 });
 
 test("one pull request is read by its number", async () => {

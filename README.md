@@ -37,7 +37,7 @@ plan → code → verify → open_pr → gate → merge → record
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) follows one item through this workflow as a sequence diagram, with every checkpoint write and what a `kill -9` leaves behind.
 
-Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger, merged or given up, its worktree and its local `night/...` branch are removed, by force and for that item alone; the pull request and the remote branch stay. The cleanup is safe to repeat after a kill, and what it cannot remove is logged as `worktree.cleanup.failed` without changing how the item ended.
+Each worktree gets its own dependencies (`npm ci --ignore-scripts`, as in CI) when it has a `package-lock.json`, so the Coder finds `node_modules` where it looks and an item that changes a dependency is checked against that change. When an item reaches the ledger, merged or given up, its worktree and its local `night/...` branch are removed, by force and for that item alone; the pull request stays. The cleanup is safe to repeat after a kill, and what it cannot remove is logged as `worktree.cleanup.failed` without changing how the item ended. The remote `night/...` branch of an item that was merged or given up is then deleted through the GitHub API, as the last thing done for the item; a branch that is already gone counts as deleted, and one that cannot be deleted is logged as `worktree.cleanup.failed` and left for `cleanup-branches`.
 
 The supervisor loops over the backlog until the configured end time, then runs the Reporter.
 
@@ -80,10 +80,11 @@ npm run nightshift -- dashboard --port 8080   # serve the run status as a page o
 npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write a run log as one HTML timeline page
 npm run nightshift -- memory list   # list the lessons the crew keeps (--tag <t>: one tag; --json: as one JSON array)
 npm run nightshift -- memory prune --older-than 90   # remove the lessons older than 90 days (--dry-run: only print them)
+npm run nightshift -- cleanup-branches --dry-run   # print the remote night/ branches it would delete (without the flag: delete them)
 npm run --silent nightshift -- completion bash   # print the completion script of bash, or of zsh
 ```
 
-`status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+`status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources, and `cleanup-branches` for `GITHUB_TOKEN` alone. `start` and `report` need all three.
 
 Every command takes `--config <path>` to read another configuration file than `nightshift.config.json` in the working directory, and the `NIGHTSHIFT_CONFIG` environment variable names one too; the flag wins over the variable. A relative path of either is resolved against the working directory, and a named file that does not exist is an error, not a fallback to the default. A relative `target.path` is resolved against the directory of the configuration file; `.nightshift/`, `runs/` and `reports/` stay in the working directory.
 
@@ -105,6 +106,8 @@ NIGHTSHIFT_CONFIG=configs/widgets.json npm run nightshift -- start
 `timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it writes nothing and exits with 2, printing the usage, when the log or `--out` is not named, and with 1 when the log cannot be read.
 
 `memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 2, printing the usage, when the subcommand or a flag is wrong.
+
+`cleanup-branches` deletes the remote `night/` branches that stayed behind on the target repository: the ones that have a pull request and none that is open, merged or closed alike. A branch with an open pull request is kept, since GitHub closes a pull request whose branch is deleted, and so is a branch without a pull request. It prints one line per branch, in the order of the names: `deleted`, `already gone`, `kept` with the reason, or `failed` with the reason. `--dry-run` only reads and prints `would delete` for each branch it would delete. It needs `GITHUB_TOKEN` and no running supervisor, touches nothing local, and exits with 1 only when a delete failed or the branches could not be read.
 
 `completion bash` and `completion zsh` print a completion script for that shell and do nothing else: nothing is installed, and no credential, configuration or network is needed. Both scripts are written from the command table the CLI parses with, so they have every command and every flag. They complete a command named `nightshift`, so give `npm run` that name with a shell function, then source the script; `--silent` keeps the banner of `npm run` out of it:
 
@@ -228,7 +231,7 @@ Secrets come from the environment only and are listed in [.env.example](.env.exa
 | Variable | Used for |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | The model of the Omega agents and of Tirion. |
-| `GITHUB_TOKEN` | Pull requests, merges and pushes on the target repository, and reading its issues and workflow runs. |
+| `GITHUB_TOKEN` | Pull requests, merges and pushes on the target repository, deleting the crew's `night/` branches there, and reading its issues and workflow runs. |
 | `SONARQUBE_TOKEN` | Issues, hotspots, measures and the quality gate. |
 | `OMEGA_MODEL` | Optional. Model of the Omega agents; the default is an `anthropic:` model. |
 | `REPORT_ISSUE` | Optional. `1` also posts the morning report as a GitHub issue. |
@@ -269,7 +272,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard` and `timeline` and `completion` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard`, `timeline`, `cleanup-branches` and `completion` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ### Exit codes
 
