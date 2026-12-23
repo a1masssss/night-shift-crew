@@ -1,7 +1,13 @@
 import { join, relative, resolve } from "node:path";
 import { CheckpointStore } from "./checkpoint.ts";
 import { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG, splitConfigFlag } from "./cli-flags.ts";
-import { type CompletionTable, completionScript, isShell, SHELL_NAMES } from "./completion.ts";
+import {
+  type CompletedCommand,
+  type CompletionTable,
+  completionScript,
+  isShell,
+  SHELL_NAMES,
+} from "./completion.ts";
 import {
   CONFIG_ENV,
   ConfigError,
@@ -25,7 +31,9 @@ import {
   statePaths,
 } from "./crew.ts";
 import {
+  DASHBOARD_HOST,
   type DashboardSource,
+  MAX_PORT,
   nodeServer,
   PORT_FLAG,
   runDashboard,
@@ -39,7 +47,7 @@ import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
-import { MEMORY_FLAGS, OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
+import { OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
 import { createNotifier, type NotifyFetch, type RunNotifier } from "./notify.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
@@ -70,32 +78,18 @@ import {
   releaseLock,
 } from "./supervisor-lock.ts";
 import { OUT_FLAG, runTimeline } from "./timeline-command.ts";
+import {
+  commandUsage,
+  programUsage,
+  type UsageCommand,
+  type UsageFlag,
+  type UsageTable,
+  unknownCommand,
+} from "./usage.ts";
 import { runVerifyLog } from "./verify-log.ts";
 import type { RunCommand } from "./worktree.ts";
 
 export { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG };
-
-export const USAGE = [
-  `Usage: npm run nightshift -- <command> [${CONFIG_FLAG} <path>]`,
-  "",
-  "Commands:",
-  `  start   run the supervisor until the end time (${DRY_RUN_FLAG}: print what it would take)`,
-  `  status  current item, step, counts, last heartbeat (${JSON_FLAG}: as one JSON object)`,
-  "  report  write the morning report now",
-  "  scout   print the backlog and exit",
-  "  doctor  check the machine before a shift, changing nothing",
-  `  config  print the settings in effect and the credentials that are set (${JSON_FLAG}: as one JSON object)`,
-  `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
-  "  verify-log <file>  check every line of a run log against the schema",
-  "  dashboard --port <n>  serve the run status on 127.0.0.1, changing nothing",
-  `  timeline <run-log> ${OUT_FLAG} <file.html>  write a run log as one HTML timeline page`,
-  `  memory list [${TAG_FLAG} <t>] [${JSON_FLAG}]  list the lessons the crew keeps, oldest first`,
-  `  memory prune ${OLDER_THAN_FLAG} <days> [${DRY_RUN_FLAG}]  remove the lessons older than that`,
-  `  completion ${SHELL_NAMES.join("|")}  print the completion script of a shell, for every command and flag`,
-  "",
-  "Options:",
-  `  ${CONFIG_FLAG} <path>  the configuration file, for every command (default: ${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH})`,
-].join("\n");
 
 export const COMPLETION_USAGE = `Usage: npm run nightshift -- completion ${SHELL_NAMES.join("|")}`;
 
@@ -589,54 +583,258 @@ function completion(ctx: CliContext, args: readonly string[]): ExitCode {
   return EXIT_CODES.OK;
 }
 
-/** A command and what may follow its name. */
-interface Command {
+/** A command of the table: what it runs, what may follow its name and what the usage says of it. */
+interface Command extends UsageCommand {
   readonly run: (ctx: CommandContext, args: readonly string[]) => ExitCode | Promise<ExitCode>;
   /**
-   * The flags that may follow, the ones a command with operands parses itself included: a
-   * completion script offers them. @default none
+   * The names of its options: the flags that may follow, the ones a command with operands parses
+   * itself included. A completion script offers them.
    */
-  readonly flags?: readonly string[];
+  readonly flags: readonly string[];
   /** True for a command that takes arguments of its own, such as a file, and checks them itself. */
   readonly operands?: boolean;
 }
 
-function accepts(command: Command, args: readonly string[]): boolean {
-  return command.operands === true || args.every((arg) => (command.flags ?? []).includes(arg));
+/** A command as the table states it: its flags are stated once, as its options. */
+interface CommandSpec extends Omit<Command, "flags" | "options"> {
+  /** The flags of the command, each with what the usage says of it. @default none */
+  readonly options?: readonly UsageFlag[];
 }
 
+function command(spec: CommandSpec): Command {
+  const options = spec.options ?? [];
+  return { ...spec, options, flags: options.map((option) => option.name) };
+}
+
+function accepts(command: Command, args: readonly string[]): boolean {
+  return command.operands === true || args.every((arg) => command.flags.includes(arg));
+}
+
+const PROGRAM = "nightshift";
+
+/** A run log as an example names one: the log of a run, under `runs/`. */
+const EXAMPLE_LOG = `${RUNS_DIR}/night-20261222T214349Z.jsonl`;
+
+/** What stands for the port of `dashboard`: the range it may be in, as its own usage states it. */
+const PORT_VALUE = `<1-${MAX_PORT}>`;
+
 const COMMANDS = new Map<string, Command>([
-  ["start", { run: start, flags: [DRY_RUN_FLAG] }],
-  ["status", { run: status, flags: [JSON_FLAG] }],
-  ["report", { run: report }],
-  ["scout", { run: scout }],
-  ["doctor", { run: doctor }],
-  ["config", { run: showConfig, flags: [JSON_FLAG] }],
-  ["history", { run: history, flags: [JSON_FLAG] }],
-  ["verify-log", { run: verifyLog, operands: true }],
-  ["dashboard", { run: dashboard, operands: true, flags: [PORT_FLAG] }],
-  ["timeline", { run: timeline, operands: true, flags: [OUT_FLAG] }],
-  ["memory", { run: memory, operands: true, flags: MEMORY_FLAGS }],
-  ["completion", { run: completion, operands: true }],
+  [
+    "start",
+    command({
+      run: start,
+      summary: "run the supervisor until the end time",
+      synopsis: [`start [${DRY_RUN_FLAG}]`],
+      options: [
+        {
+          name: DRY_RUN_FLAG,
+          description: "print the items it would take, in order, and take none",
+        },
+      ],
+      example: `start ${DRY_RUN_FLAG}`,
+    }),
+  ],
+  [
+    "status",
+    command({
+      run: status,
+      summary: "print the current item, step, counts and last heartbeat",
+      synopsis: [`status [${JSON_FLAG}]`],
+      options: [{ name: JSON_FLAG, description: "print one JSON object in place of the text" }],
+      example: `status ${JSON_FLAG}`,
+    }),
+  ],
+  [
+    "report",
+    command({
+      run: report,
+      summary: "write the morning report now",
+      synopsis: ["report"],
+      example: "report",
+    }),
+  ],
+  [
+    "scout",
+    command({
+      run: scout,
+      summary: "print the backlog and exit",
+      synopsis: ["scout"],
+      example: "scout",
+    }),
+  ],
+  [
+    "doctor",
+    command({
+      run: doctor,
+      summary: "check the machine before a shift, changing nothing",
+      synopsis: ["doctor"],
+      example: "doctor",
+    }),
+  ],
+  [
+    "config",
+    command({
+      run: showConfig,
+      summary: "print the settings in effect and the credentials that are set",
+      synopsis: [`config [${JSON_FLAG}]`],
+      options: [{ name: JSON_FLAG, description: "print one JSON object in place of the lines" }],
+      example: `config ${JSON_FLAG}`,
+    }),
+  ],
+  [
+    "history",
+    command({
+      run: history,
+      summary: "list the past runs, one line each",
+      synopsis: [`history [${JSON_FLAG}]`],
+      options: [{ name: JSON_FLAG, description: "print one JSON array in place of the lines" }],
+      example: `history ${JSON_FLAG}`,
+    }),
+  ],
+  [
+    "verify-log",
+    command({
+      run: verifyLog,
+      operands: true,
+      summary: "check every line of a run log against the schema",
+      synopsis: ["verify-log <file>"],
+      example: `verify-log ${EXAMPLE_LOG}`,
+    }),
+  ],
+  [
+    "dashboard",
+    command({
+      run: dashboard,
+      operands: true,
+      summary: `serve the run status on ${DASHBOARD_HOST}, changing nothing`,
+      synopsis: [`dashboard ${PORT_FLAG} ${PORT_VALUE}`],
+      options: [
+        {
+          name: PORT_FLAG,
+          value: PORT_VALUE,
+          description: "the port to listen on; it is required",
+        },
+      ],
+      example: `dashboard ${PORT_FLAG} 8080`,
+    }),
+  ],
+  [
+    "timeline",
+    command({
+      run: timeline,
+      operands: true,
+      summary: "write a run log as one HTML timeline page",
+      synopsis: [`timeline <run-log> ${OUT_FLAG} <file.html>`],
+      options: [
+        {
+          name: OUT_FLAG,
+          value: "<file.html>",
+          description: "the page to write, over the file that is there; it is required",
+        },
+      ],
+      example: `timeline ${EXAMPLE_LOG} ${OUT_FLAG} timeline.html`,
+    }),
+  ],
+  [
+    "memory",
+    command({
+      run: memory,
+      operands: true,
+      summary: "list the lessons the crew keeps, or remove the old ones",
+      synopsis: [
+        `memory list [${TAG_FLAG} <t>] [${JSON_FLAG}]`,
+        `memory prune ${OLDER_THAN_FLAG} <days> [${DRY_RUN_FLAG}]`,
+      ],
+      options: [
+        { name: TAG_FLAG, value: "<t>", description: "list only the lessons that carry that tag" },
+        { name: JSON_FLAG, description: "list as one JSON array in place of the lines" },
+        {
+          name: OLDER_THAN_FLAG,
+          value: "<days>",
+          description: "prune the lessons written more than that many days ago; it is required",
+        },
+        {
+          name: DRY_RUN_FLAG,
+          description: "print the lessons prune would remove, and remove none",
+        },
+      ],
+      example: `memory prune ${OLDER_THAN_FLAG} 90 ${DRY_RUN_FLAG}`,
+    }),
+  ],
+  [
+    "completion",
+    command({
+      run: completion,
+      operands: true,
+      summary: "print the completion script of a shell, for every command and flag",
+      synopsis: [`completion ${SHELL_NAMES.join("|")}`],
+      example: "completion bash",
+    }),
+  ],
 ]);
+
+/** The flags every command takes, each with what the usage says of it. */
+const GLOBAL_OPTIONS: readonly UsageFlag[] = [
+  {
+    name: CONFIG_FLAG,
+    value: "<path>",
+    description: "the configuration file, for every command",
+    default: `${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH}`,
+  },
+];
 
 const HELP = ["help", "--help", "-h"];
 
+/** The command table as its readers take it: `main`, the completion scripts and the usage. */
+export interface CommandTable extends CompletionTable, UsageTable {
+  readonly commands: ReadonlyMap<string, CompletedCommand & UsageCommand>;
+}
+
 /**
  * The command table: every command and flag of `nightshift`, and the one list of them. `main`
- * chooses a command from it, and the completion scripts are written from it.
+ * chooses a command from it, and the completion scripts and every usage are written from it.
  */
-export const COMMAND_TABLE: CompletionTable = {
-  program: "nightshift",
+export const COMMAND_TABLE: CommandTable = {
+  program: PROGRAM,
+  invocation: `npm run ${PROGRAM} --`,
   commands: COMMANDS,
-  globalFlags: [CONFIG_FLAG],
+  globalFlags: GLOBAL_OPTIONS.map((option) => option.name),
+  globalOptions: GLOBAL_OPTIONS,
   help: HELP,
 };
+
+/** The usage of the program, written from the command table: what `help` prints. */
+export const USAGE = programUsage(COMMAND_TABLE);
 
 /** Prints the usage: what was asked for on standard output, or the answer to a line that is wrong. */
 function usage(ctx: CliContext, asked: boolean): ExitCode {
   (asked ? ctx.out : ctx.err)(USAGE);
   return asked ? EXIT_CODES.OK : EXIT_CODES.USAGE;
+}
+
+/** Answers a word that is not a command on standard error: the word, a command close to it, the usage. */
+function unknown(ctx: CliContext, name: string): ExitCode {
+  ctx.err(unknownCommand(name, COMMAND_TABLE));
+  return EXIT_CODES.USAGE;
+}
+
+/** Prints the usage of one command on standard output, and runs nothing of it. */
+function help(ctx: CliContext, topic: string): ExitCode {
+  const text = commandUsage(topic, COMMAND_TABLE);
+  if (text === undefined) return unknown(ctx, topic);
+  ctx.out(text);
+  return EXIT_CODES.OK;
+}
+
+/**
+ * What a line asks the usage of: the command after a help word, or the command a help flag
+ * follows. The empty word is the program, for a help word alone or before another. Undefined for a
+ * line that asks for no usage.
+ */
+function helpTopic(command: string, rest: readonly string[]): string | undefined {
+  const [topic = ""] = rest;
+  if (HELP.includes(command)) return HELP.includes(topic) ? "" : topic;
+  return rest.some((arg) => arg.startsWith("-") && HELP.includes(arg)) ? command : undefined;
 }
 
 /**
@@ -653,16 +851,18 @@ function failed(ctx: CliContext, command: string, error: unknown): ExitCode {
 
 /**
  * Runs one `nightshift` command and returns the exit code of the process. `--config <path>` is
- * taken out of the line here, once, so every command has it and none parses it.
+ * taken out of the line here, once, so every command has it and none parses it. A line that asks
+ * for a usage prints it and runs no command; a word that is not a command is answered as one.
  */
 export async function main(argv: readonly string[], ctx: CliContext): Promise<ExitCode> {
   const line = splitConfigFlag(argv);
   if (!line) return usage(ctx, false);
   const [command = "", ...rest] = line.args;
+  const topic = helpTopic(command, rest);
+  if (topic !== undefined) return topic === "" ? usage(ctx, true) : help(ctx, topic);
   const chosen = COMMANDS.get(command);
-  if (!chosen || !accepts(chosen, rest)) {
-    return usage(ctx, COMMAND_TABLE.help.includes(command) && rest.length === 0);
-  }
+  if (!chosen) return command === "" ? usage(ctx, false) : unknown(ctx, command);
+  if (!accepts(chosen, rest)) return usage(ctx, false);
   try {
     const configPath = resolveConfigPath(line.path, ctx.env, ctx.cwd);
     return await chosen.run({ ...ctx, configPath }, rest);
