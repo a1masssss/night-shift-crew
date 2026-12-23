@@ -136,6 +136,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `sonar.region` | `eu` | `eu` or `us`. |
 | `endTime` | `07:00` | Local time of day the supervisor stops at. |
 | `limits.reviseRounds` | 3 | Revise rounds before an item is left for a human. |
+| `limits.itemMinutes` | 90 | Minutes of work on one item before it is left for a human with the reason `time budget exceeded`. Counted from the finished steps in the run log, so a restart does not reset it and the time the process was down is not counted. |
 | `limits.tirionTimeoutMinutes` | 30 | Time limit of one Tirion run. |
 | `limits.tirionRetries` | 3 | Retries of a Tirion run that lost its provider connection (exit code 75). |
 | `limits.gateTimeoutMinutes` | 30 | How long the gate step waits for a verdict. |

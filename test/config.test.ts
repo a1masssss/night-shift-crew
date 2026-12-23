@@ -72,6 +72,23 @@ test("the defaults set Omega's limits explicitly", () => {
   assert.ok(DEFAULT_LIMITS.maxSupersteps > 64);
 });
 
+test("an item has 90 minutes unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.itemMinutes, 90);
+  assert.equal(parseConfig(minimal).limits.itemMinutes, 90);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.itemMinutes, 90);
+  assert.equal(parseConfig({ ...minimal, limits: { itemMinutes: 45 } }).limits.itemMinutes, 45);
+});
+
+test("a time budget that is not a positive whole number of minutes is rejected", () => {
+  for (const itemMinutes of [0, -30, 1.5, "90", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { itemMinutes } }),
+      ["limits.itemMinutes must be a positive integer"],
+      JSON.stringify(itemMinutes),
+    );
+  }
+});
+
 test("reports every problem at once", () => {
   const problems = problemsOf({
     target: { repo: "not-a-slug", path: "" },

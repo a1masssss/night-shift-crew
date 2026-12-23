@@ -1,6 +1,7 @@
 import {
   AgentWorkflowRunner,
   type AgentWorkflowRunOutput,
+  type AgentWorkflowStepResult,
   type AgentWorkflowStreamEvent,
   type AgentWorkflowStreamEventHandler,
   agentStep,
@@ -26,8 +27,10 @@ import type { Role } from "./runlog.ts";
 import {
   codeStep,
   gateStep,
+  leaveOutOfTime,
   mergeStep,
   openPrStep,
+  overBudget,
   recordStep,
   reviseStep,
   type TaskDeps,
@@ -170,6 +173,17 @@ function isTaskStep(id: string | undefined): id is TaskStep {
   return TASK_STEPS.includes(id as TaskStep);
 }
 
+/**
+ * How long a step ran, from the start and the end Omega recorded for it. It is written with the
+ * step's `step.finished`, where the item's time budget reads it (`activeMinutes`); left out when
+ * the event has no step or its times cannot be read.
+ */
+export function stepDuration(step: AgentWorkflowStepResult | undefined): { durationMs?: number } {
+  if (!step) return {};
+  const durationMs = Date.parse(step.endedAt) - Date.parse(step.startedAt);
+  return Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {};
+}
+
 /** Writes the workflow's step events to the run log as `step.started` and `step.finished`. */
 function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandler {
   return (event: AgentWorkflowStreamEvent) => {
@@ -180,7 +194,8 @@ function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandl
       deps.log("step.started", { ...fields, detail: { step } });
     } else if (event.kind === "workflow.step.finished" || event.kind === "workflow.step.failed") {
       const status = event.step?.status ?? "failed";
-      deps.log("step.finished", { ...fields, detail: { step, status } });
+      const detail = { step, status, ...stepDuration(event.step) };
+      deps.log("step.finished", { ...fields, detail });
     }
   };
 }
@@ -314,7 +329,13 @@ export async function runTask(options: TaskRunOptions): Promise<TaskRunResult> {
     role: "supervisor",
     detail: { source: item.source, title: item.title, resumed },
   });
-  const session = openSession(options, itemToJson(item));
+  const input = itemToJson(item);
+  // Before `plan`, the first step of an item that has no checkpoint. A resumed item goes on at
+  // `code`, `gate` or `revise`, which ask for themselves.
+  if (!resumable && overBudget(deps, item.id)) {
+    return finish(options, false, await leaveOutOfTime(deps, input));
+  }
+  const session = openSession(options, input);
   const output = await (resumable ? resume(session, resumable) : start(session));
   if (output.status === "waiting") return { status: "interrupted", resumed };
   return finish(options, resumed, deps.ledger.get(item.id) ?? recordFailure(options, output));

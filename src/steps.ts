@@ -1,8 +1,9 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import { activeMinutes } from "./duration.ts";
 import { type BacklogItem, itemFromJson } from "./item.ts";
 import { isRecord } from "./jsonl.ts";
-import type { Ledger, LedgerOutcome, LedgerRecord } from "./ledger.ts";
-import type { RunEvent, RunLogFields } from "./runlog.ts";
+import type { Ledger, LedgerEntry, LedgerOutcome, LedgerRecord } from "./ledger.ts";
+import type { RunEvent, RunLogEntry, RunLogFields } from "./runlog.ts";
 import type { Coder } from "./tirion.ts";
 import type { Workspace } from "./worktree.ts";
 
@@ -55,6 +56,17 @@ export interface Gatekeeper {
 /** Writes one run log event. */
 export type StepLog = (event: RunEvent, fields: RunLogFields) => void;
 
+/** The time one item may take, measured on the run log. */
+export interface TimeBudget {
+  /** Minutes of work before an item is left for a human (`limits.itemMinutes`). */
+  readonly itemMinutes: number;
+  /**
+   * The run log so far. It is read anew at every check and nothing is kept in memory, so the time
+   * an item has used is the same after a restart.
+   */
+  readonly readLog: () => readonly RunLogEntry[];
+}
+
 /** Everything the workflow steps act through. */
 export interface TaskDeps {
   readonly coder: Coder;
@@ -63,6 +75,8 @@ export interface TaskDeps {
   readonly ledger: Ledger;
   /** Revise rounds before an item is left for a human. */
   readonly reviseRounds: number;
+  /** The time budget of an item. Without one, only the revise rounds limit an item. */
+  readonly budget?: TimeBudget;
   /** Keeps what an item taught the crew, for the briefs of later nights (`CrewMemory.learn`). */
   readonly remember?: (learned: Learned) => Promise<void>;
   readonly log?: StepLog;
@@ -83,6 +97,19 @@ export interface Learned {
   readonly feedback: string;
   /** The Coder's own words on its last run. */
   readonly summary: string;
+}
+
+/** Why an item is left for a human once its time is up. */
+export const TIME_BUDGET_REASON = "time budget exceeded";
+
+/**
+ * True when the work on the item has taken more than its time budget: the time of its finished
+ * steps in the run log (`activeMinutes`) is past `limits.itemMinutes`. Asked before `plan`, `code`
+ * and `gate` start and in `revise`; a step that is running is never stopped.
+ */
+export function overBudget(deps: TaskDeps, item: string): boolean {
+  const { budget } = deps;
+  return budget !== undefined && activeMinutes(budget.readLog(), item) > budget.itemMinutes;
 }
 
 const TEXT_CHARS = 4000;
@@ -156,10 +183,13 @@ export function coderPrompt(item: BacklogItem, brief: string, feedback: unknown)
 /** `code`: Tirion implements the brief, or the revision, in the item's worktree. */
 export async function codeStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
+  const previous = record(input.previous);
+  // Out of time: Tirion is not started, and the item goes to `revise`, which gives it up.
+  if (overBudget(deps, item.id)) return { ...previous, ok: false, error: TIME_BUDGET_REASON };
   const feedback = record(input.feedback);
   const round = count(feedback?.round);
   // The session of the last finished run, from the checkpoint state: continued, not started over.
-  const resume = text(record(input.previous)?.sessionId);
+  const resume = text(previous?.sessionId);
   const { branch, worktree } = await deps.workspace.prepare(item);
   const result = await deps.coder.run({
     item: item.id,
@@ -211,6 +241,8 @@ export async function openPrStep(deps: TaskDeps, input: JsonObject): Promise<Jso
 /** `gate`: the SonarQube quality gate and the GitHub checks of the pull request. */
 export async function gateStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
+  // Out of time: the gate is not waited for, and the item goes to `revise`, which gives it up.
+  if (overBudget(deps, item.id)) return { green: false, summary: TIME_BUDGET_REASON, findings: "" };
   const pr = requirePullRequest(input.pr, "gate");
   const result = await deps.gatekeeper.gate({ item, pr });
   deps.log?.(result.green ? "gate.passed" : "gate.failed", {
@@ -262,19 +294,45 @@ export const CAUSE_TEXT: Record<ReviseCause, string> = {
   gate: "the quality gate did not pass",
 };
 
+/** How the work on an item that is given up ended. */
+interface GivenUp {
+  /** Revise rounds used. */
+  readonly round: number;
+  readonly reason: string;
+  /** What the last step that failed said. */
+  readonly feedback: string;
+  /** Left out when the item's time, and not a step that failed, is why it is given up. */
+  readonly cause?: ReviseCause;
+}
+
 /**
- * `revise`: counts the round and hands the failure back to `code`. Past the limit it closes the
- * pull request, labels the item `needs-human` and ends the loop.
+ * The one way an item is given up, after the last revise round or when its time is up: the
+ * Gatekeeper closes the pull request, when there is one, and labels the item `needs-human`. What
+ * it returns is the output of `revise` that ends the loop and sends the item to `record`.
+ */
+async function giveUp(deps: TaskDeps, input: JsonObject, end: GivenUp): Promise<JsonObject> {
+  const item = itemFromJson(input.item);
+  const pr = pullRequest(input.pr);
+  await deps.gatekeeper.giveUp({ item, reason: end.reason, ...(pr ? { pr } : {}) });
+  return { ...end, exhausted: true };
+}
+
+/**
+ * `revise`: counts the round and hands the failure back to `code`. Past the limit, or once the
+ * item's time is up, it closes the pull request, labels the item `needs-human` and ends the loop.
  */
 export async function reviseStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
-  const round = count(record(input.previous)?.round) + 1;
+  const used = count(record(input.previous)?.round);
   const { cause, feedback } = reviseReason(input);
+  // No new round is counted, and no lesson is kept: the time is the reason, not the failure.
+  if (overBudget(deps, item.id)) {
+    return giveUp(deps, input, { round: used, reason: TIME_BUDGET_REASON, feedback });
+  }
+  const round = used + 1;
   if (round <= deps.reviseRounds) return { round, exhausted: false, cause, feedback };
   const reason = `Not green after ${deps.reviseRounds} revise rounds: ${CAUSE_TEXT[cause]}`;
-  const pr = pullRequest(input.pr);
-  await deps.gatekeeper.giveUp({ item, reason, ...(pr ? { pr } : {}) });
-  return { round, exhausted: true, cause, feedback, reason };
+  return giveUp(deps, input, { round, reason, feedback, cause });
 }
 
 interface Outcome {
@@ -316,10 +374,10 @@ async function keepLesson(
 }
 
 /**
- * `record`: append the outcome to the ledger. The ledger keeps one entry per item. The lesson
- * goes to the memory first, by the item's id, so a kill between the two loses neither.
+ * Appends the outcome of an item to the ledger, which keeps one entry per item. The lesson goes
+ * to the memory first, by the item's id, so a kill between the two loses neither.
  */
-export async function recordStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
+async function writeOutcome(deps: TaskDeps, input: JsonObject): Promise<LedgerEntry> {
   const item = itemFromJson(input.item);
   const result = outcomeOf(input);
   const pr = pullRequest(input.pr);
@@ -340,6 +398,22 @@ export async function recordStep(deps: TaskDeps, input: JsonObject): Promise<Jso
     ...(gate === "" ? {} : { detail: { gate } }),
   };
   await keepLesson(deps, revise, { item, outcome: result.outcome, rounds, summary });
-  const written = deps.ledger.record(entry);
+  return deps.ledger.record(entry);
+}
+
+/** `record`: append the outcome to the ledger. */
+export async function recordStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
+  const written = await writeOutcome(deps, input);
   return { item: written.item, outcome: written.outcome, ts: written.ts };
+}
+
+/**
+ * Gives up an item whose time is up before `plan`, where no step of the workflow has run: what
+ * `revise` and then `record` do for it later in the workflow, with no failure to name. Returns
+ * its ledger entry.
+ */
+export async function leaveOutOfTime(deps: TaskDeps, item: JsonObject): Promise<LedgerEntry> {
+  const input = { item };
+  const revise = await giveUp(deps, input, { round: 0, reason: TIME_BUDGET_REASON, feedback: "" });
+  return writeOutcome(deps, { ...input, revise });
 }

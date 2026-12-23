@@ -32,7 +32,6 @@ import { type IntervalTimers, readRunLog } from "./runlog.ts";
 import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
 import { createScout, type SourceFailure } from "./scout/scout.ts";
 import { formatStatus, formatStatusJson, readStatus } from "./status.ts";
-import type { StepLog } from "./steps.ts";
 import {
   ActivityRunLog,
   pendingItems,
@@ -147,8 +146,11 @@ function filePublisher(ctx: CliContext, staff: Staff): PublishFile {
   );
 }
 
-/** The crew of the checkout, writing its run log events through `log`. */
-function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: StepLog): Crew {
+/** How a crew writes its run log events and, for the time its items took, reads them back. */
+type CrewLog = Pick<CrewSetup, "log" | "readLog">;
+
+/** The crew of the checkout, on the run log of `log`. */
+function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: CrewLog): Crew {
   return (ctx.createCrew ?? createCrew)({
     config: staff.config,
     secrets: staff.secrets,
@@ -158,7 +160,7 @@ function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: Step
     runsDir: join(ctx.cwd, RUNS_DIR),
     reportsDir: join(ctx.cwd, REPORTS_DIR),
     publish,
-    log,
+    ...log,
     now: ctx.now,
   });
 }
@@ -169,7 +171,10 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
   const { runId, endAt } = opened.state;
   const log = new ActivityRunLog({ dir: join(ctx.cwd, RUNS_DIR), runId, now: ctx.now });
   const publish = filePublisher(ctx, shift);
-  const crew = hireCrew(ctx, shift, publish, (event, fields) => void log.append(event, fields));
+  const crew = hireCrew(ctx, shift, publish, {
+    log: (event, fields) => void log.append(event, fields),
+    readLog: () => log.entries(),
+  });
   try {
     ctx.out(`Run ${runId} ${opened.resumed ? "resumed" : "started"}; it ends at ${endAt}.`);
     return await new Supervisor({
@@ -277,7 +282,7 @@ async function report(ctx: CliContext): Promise<number> {
     return EXIT_FAILED;
   }
   const staff = { config: crewConfig(ctx), secrets: readSecrets(ctx.env) };
-  const crew = hireCrew(ctx, staff, filePublisher(ctx, staff), () => {});
+  const crew = hireCrew(ctx, staff, filePublisher(ctx, staff), { log: () => {} });
   try {
     ctx.out(`Wrote ${await crew.reporter.write(run)}`);
     return EXIT_OK;

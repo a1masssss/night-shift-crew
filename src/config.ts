@@ -40,6 +40,11 @@ export interface SonarConfig {
 export interface LimitsConfig {
   /** Revise rounds before an item is left for a human. */
   readonly reviseRounds: number;
+  /**
+   * Minutes of work on one item before it is left for a human: the time of its finished steps in
+   * the run log, so a restart neither resets it nor adds the time the process was down.
+   */
+  readonly itemMinutes: number;
   /** Timeout of one Tirion run; Omega's own subagent default of 2 minutes is too short. */
   readonly tirionTimeoutMinutes: number;
   /** Retries of a Tirion run that lost its provider connection (exit code 75). */
@@ -66,6 +71,7 @@ export interface NightshiftConfig {
 
 export const DEFAULT_LIMITS: LimitsConfig = {
   reviseRounds: 3,
+  itemMinutes: 90,
   tirionTimeoutMinutes: 30,
   tirionRetries: 3,
   gateTimeoutMinutes: 30,
