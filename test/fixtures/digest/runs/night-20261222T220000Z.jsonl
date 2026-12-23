@@ -1,0 +1,7 @@
+{"ts":"2026-12-22T22:00:00.000Z","run":"night-20261222T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-23T07:00:00.000Z"}}
+{"ts":"2026-12-22T22:00:05.000Z","run":"night-20261222T220000Z","event":"item.started","item":"todo-6","role":"supervisor","detail":{"source":"todo","title":"Close the file handle","resumed":false}}
+{"ts":"2026-12-22T22:10:00.000Z","run":"night-20261222T220000Z","event":"step.finished","item":"todo-6","role":"planner","detail":{"step":"plan","status":"succeeded","durationMs":30000}}
+{"ts":"2026-12-23T05:00:00.000Z","run":"night-20261222T220000Z","event":"item.finished","item":"todo-6","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/12"}}
+{"ts":"2026-12-23T05:00:05.000Z","run":"night-20261222T220000Z","event":"item.started","item":"todo-7","role":"supervisor","detail":{"source":"todo","title":"Cache the lookup","resumed":false}}
+{"ts":"2026-12-23T06:10:00.000Z","run":"night-20261222T220000Z","event":"step.finished","item":"todo-7","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":4000000}}
+{"ts":"2026-12-23T06:15:00.000Z","run":"night-20261222T220000Z","event":"item.finished","item":"todo-7","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/13"}}

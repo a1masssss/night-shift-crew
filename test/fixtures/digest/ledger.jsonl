@@ -1,0 +1,11 @@
+{"ts":"2026-12-01T23:31:00.000Z","item":"old-0","outcome":"merged","source":"todo","title":"Drop the unused import","pr":"https://github.com/acme/app/pull/1"}
+{"ts":"2026-12-15T23:05:00.000Z","item":"todo-1","outcome":"merged","source":"todo","title":"Handle the empty list","pr":"https://github.com/acme/app/pull/2"}
+{"ts":"2026-12-16T06:30:01.000Z","item":"todo-2","outcome":"merged","source":"todo","title":"Remove the dead flag","pr":"https://github.com/acme/app/pull/3"}
+{"ts":"2026-12-20T22:30:06.000Z","item":"sonar-1","outcome":"merged","source":"sonar","title":"Remove this unused variable","pr":"https://github.com/acme/app/pull/7"}
+{"ts":"2026-12-20T23:20:00.000Z","item":"sonar-2","outcome":"needs-human","source":"sonar","title":"Reduce the complexity of this function","reason":"Not green after 3 revise rounds: the checks failed","reviseRounds":3}
+{"ts":"2026-12-21T00:15:00.000Z","item":"ci-1","outcome":"failed","source":"github-ci","title":"Fix the failing lint job","reason":"The pull request was not merged"}
+{"ts":"2026-12-21T00:45:00.000Z","item":"todo-3","outcome":"merged","source":"todo","title":"Name the magic number","pr":"https://github.com/acme/app/pull/9"}
+{"ts":"2026-12-21T23:45:00.000Z","item":"todo-5","outcome":"needs-human","source":"todo","title":"Rewrite the parser","reason":"time budget exceeded","reviseRounds":1}
+{"ts":"2026-12-22T00:31:00.000Z","item":"issue-9","outcome":"needs-human","source":"github-issues","title":"Add a retry to the upload","reason":"Not green after 3 revise rounds: the checks failed","reviseRounds":3}
+{"ts":"2026-12-23T05:00:00.000Z","item":"todo-6","outcome":"merged","source":"todo","title":"Close the file handle","pr":"https://github.com/acme/app/pull/12"}
+{"ts":"2026-12-23T06:15:00.000Z","item":"todo-7","outcome":"merged","source":"todo","title":"Cache the lookup","pr":"https://github.com/acme/app/pull/13"}

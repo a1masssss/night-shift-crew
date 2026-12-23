@@ -1,0 +1,9 @@
+{"ts":"2026-12-15T22:00:00.000Z","run":"night-20261215T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-16T07:00:00.000Z"}}
+{"ts":"2026-12-15T22:00:05.000Z","run":"night-20261215T220000Z","event":"item.started","item":"todo-1","role":"supervisor","detail":{"source":"todo","title":"Handle the empty list","resumed":false}}
+{"ts":"2026-12-15T23:00:00.000Z","run":"night-20261215T220000Z","event":"step.finished","item":"todo-1","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":3500000}}
+{"ts":"2026-12-15T23:05:00.000Z","run":"night-20261215T220000Z","event":"item.finished","item":"todo-1","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/2"}}
+{"ts":"2026-12-16T05:00:00.000Z","run":"night-20261215T220000Z","event":"item.started","item":"todo-2","role":"supervisor","detail":{"source":"todo","title":"Remove the dead flag","resumed":false}}
+{"ts":"2026-12-16T06:00:00.000Z","run":"night-20261215T220000Z","event":"step.finished","item":"todo-2","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":1800000}}
+{"ts":"2026-12-16T06:30:00.000Z","run":"night-20261215T220000Z","event":"pr.merged","item":"todo-2","role":"gatekeeper","detail":{"number":3,"url":"https://github.com/acme/app/pull/3"}}
+{"ts":"2026-12-16T06:30:01.000Z","run":"night-20261215T220000Z","event":"item.finished","item":"todo-2","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/3"}}
+{"ts":"2026-12-16T07:00:00.000Z","run":"night-20261215T220000Z","event":"run.finished","role":"supervisor","detail":{"items":2}}

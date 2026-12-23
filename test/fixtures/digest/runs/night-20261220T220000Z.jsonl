@@ -1,0 +1,25 @@
+{"ts":"2026-12-20T22:00:00.000Z","run":"night-20261220T220000Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-21T07:00:00.000Z"}}
+{"ts":"2026-12-20T22:00:04.000Z","run":"night-20261220T220000Z","event":"item.started","item":"sonar-1","role":"supervisor","detail":{"source":"sonar","title":"Remove this unused variable","resumed":false}}
+{"ts":"2026-12-20T22:00:05.000Z","run":"night-20261220T220000Z","event":"step.started","item":"sonar-1","role":"planner","detail":{"step":"plan"}}
+{"ts":"2026-12-20T22:01:05.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-1","role":"planner","detail":{"step":"plan","status":"succeeded","durationMs":60000}}
+{"ts":"2026-12-20T22:02:00.000Z","run":"night-20261220T220000Z","event":"heartbeat","role":"supervisor","detail":{"item":"sonar-1","step":"code","beat":2}}
+{"ts":"2026-12-20T22:21:05.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-1","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":1200000}}
+{"ts":"2026-12-20T22:23:05.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-1","role":"gatekeeper","detail":{"step":"verify","status":"succeeded","durationMs":120000}}
+{"ts":"2026-12-20T22:30:00.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-1","role":"gatekeeper","detail":{"step":"gate","status":"succeeded","durationMs":400000}}
+{"ts":"2026-12-20T22:30:05.000Z","run":"night-20261220T220000Z","event":"pr.merged","item":"sonar-1","role":"gatekeeper","detail":{"number":7,"url":"https://github.com/acme/app/pull/7"}}
+{"ts":"2026-12-20T22:30:06.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"sonar-1","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/7"}}
+{"ts":"2026-12-20T22:30:10.000Z","run":"night-20261220T220000Z","event":"item.started","item":"sonar-2","role":"supervisor","detail":{"source":"sonar","title":"Reduce the complexity of this function","resumed":false}}
+{"ts":"2026-12-20T22:31:10.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-2","role":"planner","detail":{"step":"plan","status":"succeeded","durationMs":45000}}
+{"ts":"2026-12-20T23:16:10.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"sonar-2","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":2700000}}
+{"ts":"2026-12-20T23:20:00.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"sonar-2","role":"supervisor","detail":{"outcome":"needs-human"}}
+{"ts":"2026-12-20T23:20:05.000Z","run":"night-20261220T220000Z","event":"item.started","item":"ci-1","role":"supervisor","detail":{"source":"github-ci","title":"Fix the failing lint job","resumed":false}}
+{"ts":"2026-12-20T23:40:05.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"ci-1","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":1200000}}
+{"ts":"2026-12-20T23:50:00.000Z","run":"night-20261220T220000Z","event":"run.resumed","role":"supervisor","detail":{"endAt":"2026-12-21T07:00:00.000Z"}}
+{"ts":"2026-12-20T23:50:05.000Z","run":"night-20261220T220000Z","event":"item.started","item":"ci-1","role":"supervisor","detail":{"source":"github-ci","title":"Fix the failing lint job","resumed":true}}
+{"ts":"2026-12-21T00:10:00.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"ci-1","role":"gatekeeper","detail":{"step":"merge","status":"succeeded"}}
+{"ts":"2026-12-21T00:15:00.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"ci-1","role":"supervisor","detail":{"outcome":"failed"}}
+{"ts":"2026-12-21T00:15:05.000Z","run":"night-20261220T220000Z","event":"item.started","item":"todo-3","role":"supervisor","detail":{"source":"todo","title":"Name the magic number","resumed":false}}
+{"ts":"2026-12-21T00:40:00.000Z","run":"night-20261220T220000Z","event":"step.finished","item":"todo-3","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":1450000}}
+{"ts":"2026-12-21T00:45:00.000Z","run":"night-20261220T220000Z","event":"item.finished","item":"todo-3","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/acme/app/pull/9"}}
+{"ts":"2026-12-21T00:45:05.000Z","run":"night-20261220T220000Z","event":"item.started","item":"todo-4","role":"supervisor","detail":{"source":"todo","title":"Split the long function","resumed":false}}
+{"ts":"2026-12-21T01:00:00.000Z","run":"night-20261220T220000Z","event":"item.fin
