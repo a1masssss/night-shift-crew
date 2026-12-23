@@ -202,6 +202,9 @@ Secrets come from the environment only and are listed in [.env.example](.env.exa
 | `SONARQUBE_TOKEN` | Issues, hotspots, measures and the quality gate. |
 | `OMEGA_MODEL` | Optional. Model of the Omega agents; the default is an `anthropic:` model. |
 | `REPORT_ISSUE` | Optional. `1` also posts the morning report as a GitHub issue. |
+| `NOTIFY_WEBHOOK_URL` | Optional. A Slack-compatible webhook the run posts short messages to. Treat it as a secret. |
+
+With `NOTIFY_WEBHOOK_URL` set, the supervisor posts `{"text": "..."}` to the webhook when a run starts, each time an item is left for a human (its id, its title and the reason), and when the run ends, with the items merged, failed and left for a human and the path of the report. Each message is sent once, with a 5-second time limit and no retry. A post that fails is logged as `notify.failed` in the run log, without the URL, and never changes how the run ends.
 
 ### Running it every night
 

@@ -1,7 +1,8 @@
 import type { JsonObject } from "@future-agi/omega-core";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
-import type { Ledger } from "./ledger.ts";
+import type { Ledger, LedgerEntry } from "./ledger.ts";
+import type { RunNotifier } from "./notify.ts";
 import { holdWhilePaused, type PauseCheck } from "./pause.ts";
 import {
   type IntervalTimers,
@@ -131,8 +132,13 @@ export interface SupervisorOptions {
   readonly publish?: () => Promise<void>;
   /** @default 30 minutes */
   readonly publishIntervalMs?: number;
-  /** The Reporter: writes the morning report when the run ends. */
-  readonly report?: () => Promise<void>;
+  /** The Reporter: writes the morning report when the run ends, and returns where it is. */
+  readonly report?: () => Promise<string | undefined>;
+  /**
+   * Posts a message when the run starts, when an item is given up for a human and when the run
+   * ends. Without it nothing is posted, and one that fails changes nothing for the run.
+   */
+  readonly notifier?: RunNotifier;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
   readonly sleep?: StoppableSleep;
@@ -148,6 +154,15 @@ export interface SupervisorResult {
   readonly status: "finished" | "stopped";
   /** Items that reached the ledger in this process. */
   readonly items: number;
+}
+
+/** How an item ended, as far as the loop reads it. */
+type Ended = Pick<LedgerEntry, "outcome" | "reason">;
+
+/** The morning report of a run that ended: where it is, or why there is none. */
+interface Reported {
+  readonly path: string | undefined;
+  readonly error: string | undefined;
 }
 
 function errorText(error: unknown): string {
@@ -202,6 +217,8 @@ export class Supervisor {
     this.#publishedAt = this.#now().getTime();
     const unwatch = this.#watch();
     try {
+      // A process that takes a run up again does not announce it a second time.
+      if (!resumed) await this.#notify((notifier) => notifier.started(endAt.toISOString()));
       await this.#started();
       await this.#resumeInFlight();
       await this.#work();
@@ -222,6 +239,17 @@ export class Supervisor {
       await this.#options.started?.();
     } catch {
       // Not what the night depends on: the work goes on without it.
+    }
+  }
+
+  /** One message of the run. The night does not depend on it: a post that throws is ignored. */
+  async #notify(post: (notifier: RunNotifier) => Promise<void>): Promise<void> {
+    const { notifier } = this.#options;
+    if (!notifier) return;
+    try {
+      await post(notifier);
+    } catch {
+      // The notifier logs what it could not post; the work goes on either way.
     }
   }
 
@@ -344,25 +372,31 @@ export class Supervisor {
   }
 
   async #runOne(item: BacklogItem): Promise<void> {
-    let outcome: string;
+    let ended: Ended;
     try {
       const result = await this.#options.runItem(item, this.#drain.signal);
       // Drained: the checkpoint stays, and the item goes on at the next start.
       if (result.status === "interrupted") return;
-      outcome = result.entry?.outcome ?? "failed";
+      ended = result.entry ?? { outcome: "failed" };
     } catch (error) {
-      outcome = this.#crashed(item, error);
+      ended = this.#crashed(item, error);
     }
     this.#items += 1;
-    this.#failures = outcome === "failed" ? this.#failures + 1 : 0;
+    this.#failures = ended.outcome === "failed" ? this.#failures + 1 : 0;
+    if (ended.outcome === "needs-human") await this.#givenUp(item, ended.reason);
     if (this.#failures >= FAILURE_STREAK && this.#open()) await this.#idle();
+  }
+
+  /** Tells of an item the ledger holds as left for a human. */
+  #givenUp(item: BacklogItem, reason: string | undefined): Promise<void> {
+    return this.#notify((notifier) => notifier.givenUp({ id: item.id, title: item.title, reason }));
   }
 
   /**
    * A workflow run that threw instead of ending. The item is recorded as failed, so the loop
    * moves on to the next one and does not meet the same error forever.
    */
-  #crashed(item: BacklogItem, error: unknown): string {
+  #crashed(item: BacklogItem, error: unknown): Ended {
     const { ledger, checkpoints, log } = this.#options;
     const entry = ledger.record({
       item: item.id,
@@ -378,7 +412,7 @@ export class Supervisor {
       role: "supervisor",
       detail: { outcome: entry.outcome, error: errorText(error) },
     });
-    return entry.outcome;
+    return entry;
   }
 
   /** One publication at a time; a failed one is logged and tried again at the next interval. */
@@ -403,14 +437,15 @@ export class Supervisor {
     }
   }
 
-  /** The end of the run: the Reporter, `run.finished`, and the whole log pushed. */
+  /** The end of the run: the Reporter, the last message, `run.finished`, and the whole log pushed. */
   async #close(): Promise<void> {
-    const reportError = await this.#report();
+    const report = await this.#report();
+    await this.#notify((notifier) => notifier.finished(report.path));
     this.#options.log.append("run.finished", {
       role: "supervisor",
       detail: {
         items: this.#items,
-        ...(reportError === undefined ? {} : { reportError }),
+        ...(report.error === undefined ? {} : { reportError: report.error }),
       },
     });
     // A publication under way has an older log: this one follows it.
@@ -418,12 +453,11 @@ export class Supervisor {
     await this.#publish();
   }
 
-  async #report(): Promise<string | undefined> {
+  async #report(): Promise<Reported> {
     try {
-      await this.#options.report?.();
-      return undefined;
+      return { path: await this.#options.report?.(), error: undefined };
     } catch (error) {
-      return errorText(error);
+      return { path: undefined, error: errorText(error) };
     }
   }
 }

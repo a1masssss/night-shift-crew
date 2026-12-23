@@ -8,8 +8,10 @@ import {
   loadConfig,
   parseConfig,
   readEnvSettings,
+  readNotifyWebhookUrl,
   readSecrets,
   resolveEndTime,
+  SECRET_ENV,
   SOURCE_NAMES,
 } from "../src/config.ts";
 
@@ -343,6 +345,22 @@ test("readEnvSettings defaults the model and the report issue flag", () => {
     reportIssue: true,
   });
   assert.match(DEFAULT_OMEGA_MODEL, /^anthropic:/);
+});
+
+test("readNotifyWebhookUrl reads the optional webhook, and none from a blank variable", () => {
+  const url = "https://hooks.example/services/T000/B000/secret-token";
+
+  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: url }), url);
+  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: ` ${url}\n` }), url);
+  assert.equal(readNotifyWebhookUrl({}), undefined);
+  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: "" }), undefined);
+  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: "  " }), undefined);
+  // Optional: not one of the credentials `readSecrets` and `doctor` ask for.
+  assert.deepEqual(Object.values(SECRET_ENV), [
+    "ANTHROPIC_API_KEY",
+    "GITHUB_TOKEN",
+    "SONARQUBE_TOKEN",
+  ]);
 });
 
 test("resolveEndTime picks today when the time of day is still ahead", () => {

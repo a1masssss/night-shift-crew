@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { CheckpointStore } from "./checkpoint.ts";
 import {
   ConfigError,
@@ -7,6 +7,7 @@ import {
   loadConfig,
   type NightshiftConfig,
   readEnvSettings,
+  readNotifyWebhookUrl,
   readSecrets,
   type SecretName,
   type Secrets,
@@ -27,13 +28,15 @@ import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
+import { createNotifier, type NotifyFetch, type RunNotifier } from "./notify.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
 import { type IntervalTimers, type RunLog, readRunLog } from "./runlog.ts";
-import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
+import { finishRun, type OpenedRun, openRun, type RunState, RunStateStore } from "./runstate.ts";
 import { createScout, type SourceFailure } from "./scout/scout.ts";
-import { formatStatus, formatStatusJson, readStatus } from "./status.ts";
+import { countOutcomes, formatStatus, formatStatusJson, readStatus } from "./status.ts";
+import type { StepLog } from "./steps.ts";
 import {
   ActivityRunLog,
   pendingItems,
@@ -114,6 +117,8 @@ export interface CliContext {
   readonly pid?: number;
   /** Says whether the holder of the supervisor lock is alive. @default signal 0 to its pid */
   readonly isAlive?: ProcessCheck;
+  /** Posts the notifications of a run to the webhook. @default the global `fetch` */
+  readonly notifyFetch?: NotifyFetch;
   readonly sleep?: StoppableSleep;
   readonly timers?: IntervalTimers;
 }
@@ -211,16 +216,35 @@ function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: Crew
   });
 }
 
+/**
+ * The notifier of a run, on the webhook of `NOTIFY_WEBHOOK_URL`; without that variable it posts
+ * nothing. The numbers of its last message are the ones `status` and the report count: the items
+ * that reached the ledger since the run started, by outcome.
+ */
+function shiftNotifier(
+  ctx: CliContext,
+  run: RunState,
+  ledger: Ledger,
+  write: StepLog,
+): RunNotifier {
+  return createNotifier({
+    url: readNotifyWebhookUrl(ctx.env),
+    runId: run.runId,
+    // ISO 8601 UTC timestamps sort as text.
+    counts: () => countOutcomes(ledger.entries().filter((entry) => entry.ts >= run.startedAt)),
+    log: write,
+    ...(ctx.notifyFetch ? { fetch: ctx.notifyFetch } : {}),
+  });
+}
+
 /** One process's work on a run: the crew, the run log and the supervisor loop. */
 async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult> {
   const { config, opened } = shift;
   const { runId, endAt } = opened.state;
   const log = new ActivityRunLog({ dir: join(ctx.cwd, RUNS_DIR), runId, now: ctx.now });
   const publish = filePublisher(ctx, shift);
-  const crew = hireCrew(ctx, shift, publish, {
-    log: (event, fields) => void log.append(event, fields),
-    readLog: () => log.entries(),
-  });
+  const write: StepLog = (event, fields) => void log.append(event, fields);
+  const crew = hireCrew(ctx, shift, publish, { log: write, readLog: () => log.entries() });
   try {
     ctx.out(`Run ${runId} ${opened.resumed ? "resumed" : "started"}; it ends at ${endAt}.`);
     return await new Supervisor({
@@ -240,7 +264,9 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
         await crew.reporter.baseline(opened.state);
       },
       publish: () => publish(log.path, `Log night shift run ${runId}`),
-      report: async () => void (await crew.reporter.write(opened.state)),
+      // The report is named from the checkout, as it is committed: `reports/<date>.md`.
+      report: async () => relative(ctx.cwd, await crew.reporter.write(opened.state)),
+      notifier: shiftNotifier(ctx, opened.state, crew.ledger, write),
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),

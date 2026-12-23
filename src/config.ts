@@ -324,6 +324,17 @@ export function readEnvSettings(env: Env): EnvSettings {
 }
 
 /**
+ * The variable of the webhook a run posts its notifications to. It is optional, so it is not in
+ * `SECRET_ENV`, and it is a secret all the same: the URL is never logged.
+ */
+export const NOTIFY_WEBHOOK_ENV = "NOTIFY_WEBHOOK_URL";
+
+/** The webhook URL, or undefined when the variable is unset or blank: no notification is sent. */
+export function readNotifyWebhookUrl(env: Env): string | undefined {
+  return env[NOTIFY_WEBHOOK_ENV]?.trim() || undefined;
+}
+
+/**
  * The next moment the local clock reads `endTime` (`HH:MM`), strictly after `now`: later today,
  * or tomorrow when that time of day has passed.
  */

@@ -58,6 +58,7 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
     detail: { date: "2026-12-23", merged: 2, failed: 1, needsHuman: 1, narrated: true },
   },
   "pr.summary.failed": { ...GATEKEEPER, detail: { pr: 7, error: "GitHub answered 503" } },
+  "notify.failed": { ...SUPERVISOR, detail: { kind: "end", error: "the webhook answered 500" } },
 };
 
 /** One line of a run log, as text. */
@@ -167,6 +168,7 @@ const BAD_LINES: readonly (readonly [string, string])[] = [
   ],
   [sample("item.finished", { detail: { outcome: "merged", pr: 7 } }), "detail.pr is not a string"],
   [sample("pr.summary.failed", { detail: { pr: 7 } }), "detail.error is missing"],
+  [sample("notify.failed", { detail: { error: "timeout" } }), "detail.kind is missing"],
 ];
 
 test("a bad line is rejected with a reason that names what is wrong", () => {

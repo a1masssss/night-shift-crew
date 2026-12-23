@@ -227,6 +227,70 @@ test("start works until the end time, closes the run and pushes its report and i
   assert.equal(lines[3], "This run: 1 merged, 0 failed, 0 left for a human");
 });
 
+const WEBHOOK = "https://hooks.example/services/T000/B000/secret-token";
+
+/** A webhook that reaches no network and keeps the text of each message posted to it. */
+function fakeWebhook(status = 200) {
+  const posts: { url: string; text: unknown }[] = [];
+  const notifyFetch: NonNullable<CliContext["notifyFetch"]> = async (url, init) => {
+    posts.push({ url, text: JSON.parse(String(init.body)).text });
+    return { status };
+  };
+  return { notifyFetch, posts };
+}
+
+test("start posts the start and the end of the run to the webhook of NOTIFY_WEBHOOK_URL", async (t) => {
+  const { notifyFetch, posts } = fakeWebhook();
+  const { context, store, events } = setup(t, {
+    env: { ...ENV, NOTIFY_WEBHOOK_URL: WEBHOOK },
+    context: { notifyFetch },
+  });
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  const run = store.load();
+  assert.ok(run);
+  const report = join("reports", "2026-12-23.md");
+  assert.deepEqual(posts, [
+    { url: WEBHOOK, text: `Night shift run ${run.runId} started; it ends at ${run.endAt}.` },
+    {
+      url: WEBHOOK,
+      text: `Night shift run ${run.runId} finished: 1 merged, 0 failed, 0 left for a human. Report: ${report}`,
+    },
+  ]);
+  assert.ok(!events(run.runId).includes("notify.failed"));
+});
+
+test("start posts nothing without NOTIFY_WEBHOOK_URL, and a webhook that is down does not fail it", async (t) => {
+  const off = fakeWebhook();
+  const quiet = setup(t, { context: { notifyFetch: off.notifyFetch } });
+
+  assert.equal(await main(["start"], quiet.context), EXIT_OK);
+
+  assert.deepEqual(off.posts, []);
+
+  const down = fakeWebhook(500);
+  const fixture = setup(t, {
+    env: { ...ENV, NOTIFY_WEBHOOK_URL: WEBHOOK },
+    context: { notifyFetch: down.notifyFetch },
+  });
+
+  assert.equal(await main(["start"], fixture.context), EXIT_OK);
+
+  const run = fixture.store.load();
+  assert.ok(run);
+  assert.equal(down.posts.length, 2);
+  assert.deepEqual(
+    fixture.out,
+    quiet.out.map((line) => line.replace(/night-\w+/, run.runId)),
+  );
+  const log = readFileSync(join(fixture.dir, "runs", `${run.runId}.jsonl`), "utf8");
+  assert.equal(log.match(/"notify\.failed"/g)?.length, 2);
+  assert.match(log, /"kind":"end","error":"the webhook answered 500"/);
+  assert.doesNotMatch(log, /hooks\.example|secret-token/);
+  assert.equal(fixture.events(run.runId).at(-1), "run.finished");
+});
+
 test("the crew of a shift reads the time of its items from the run log it writes", async (t) => {
   const { context, setups, store, dir } = setup(t);
 
