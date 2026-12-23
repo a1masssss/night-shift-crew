@@ -27,6 +27,7 @@ import type { Reviewer, ReviewRequest } from "./roles/gatekeeper.ts";
 import { SonarClient } from "./sonar.ts";
 import type {
   Gatekeeper,
+  GateRequest,
   GateResult,
   MergeResult,
   OpenedPullRequest,
@@ -72,6 +73,7 @@ export const GIVE_UP_MARKER = "<!-- night-shift: needs-human -->";
 const PUSH_TIMEOUT_MS = 5 * 60_000;
 const PUSH_ATTEMPTS = 3;
 const PUSH_RETRY_MS = 10_000;
+const REV_PARSE_TIMEOUT_MS = 120_000;
 
 /** The gate is read at a fixed interval: the wait between two readings never grows. */
 export const GATE_POLL_BACKOFF: Omit<BackoffOptions, "base"> = {
@@ -292,34 +294,66 @@ export class CrewGatekeeper implements Gatekeeper {
     }
   }
 
-  /** What GitHub and SonarQube say about the head of the pull request now. */
-  async #read(pr: PullRequest): Promise<GateReading> {
+  /**
+   * The commit checked out in the worktree the branch was pushed from: the one the gate has to
+   * give its verdict on. Undefined without a worktree.
+   */
+  async #pushedSha(worktree: string | undefined): Promise<string | undefined> {
+    if (worktree === undefined) return undefined;
+    const head = await this.#options.run("git", ["rev-parse", "HEAD"], {
+      cwd: worktree,
+      timeoutMs: REV_PARSE_TIMEOUT_MS,
+    });
+    const sha = head.stdout.trim();
+    if (head.exitCode !== 0 || sha === "") {
+      throw new Error(`git rev-parse HEAD failed in ${worktree}: ${outputTail(head)}`);
+    }
+    return sha;
+  }
+
+  /**
+   * What GitHub and SonarQube say about the head of the pull request now. With `pushedSha`, the
+   * commit the crew pushed, the reading says whether GitHub has that commit as the head yet.
+   */
+  async #read(pr: PullRequest, pushedSha?: string): Promise<GateReading> {
     const [checks, analysis] = await Promise.all([
       this.#options.github.checks(pr.headSha),
       this.#options.sonar.pullRequestAnalysis(pr.number),
     ]);
-    return { headSha: pr.headSha, checks, ...(analysis ? { analysis } : {}) };
+    return {
+      headSha: pr.headSha,
+      ...(pushedSha === undefined ? {} : { pushedSha }),
+      checks,
+      ...(analysis ? { analysis } : {}),
+    };
   }
 
   /** One reading, or the failure when a service could not be reached just now. */
-  async #poll(number: number): Promise<{ reading?: GateReading; failure?: unknown }> {
+  async #poll(
+    number: number,
+    pushedSha: string | undefined,
+  ): Promise<{ reading?: GateReading; failure?: unknown }> {
     try {
-      return { reading: await this.#read(await this.#options.github.getPullRequest(number)) };
+      const pr = await this.#options.github.getPullRequest(number);
+      return { reading: await this.#read(pr, pushedSha) };
     } catch (failure) {
       if (!isTransient(failure)) throw failure;
       return { failure };
     }
   }
 
-  async gate(request: {
-    readonly item: BacklogItem;
-    readonly pr: PullRequestRef;
-  }): Promise<GateResult> {
+  /**
+   * Waits for the verdict on the commit that was pushed. Right after a push GitHub can still name
+   * the commit before as the head of the pull request, with its finished checks and analysis: such
+   * a reading is no verdict, and the gate reads again until the head is the pushed commit.
+   */
+  async gate(request: GateRequest): Promise<GateResult> {
     const { gateTimeoutMs, gatePollMs } = this.#options;
+    const pushedSha = await this.#pushedSha(request.worktree);
     const deadline = this.#now().getTime() + gateTimeoutMs;
     let last: GateReading | undefined;
     for (let attempt = 0; ; attempt += 1) {
-      const { reading, failure } = await this.#poll(request.pr.number);
+      const { reading, failure } = await this.#poll(request.pr.number, pushedSha);
       const verdict = reading ? gateVerdict(reading) : "pending";
       if (reading && verdict === "green") {
         return {

@@ -85,6 +85,10 @@ interface Scenario {
   readonly analyses?: Script<PullRequestAnalysis | undefined>;
   /** Exit codes of `git push`, in order; 0 when absent. */
   readonly pushes?: readonly number[];
+  /** The head GitHub names for a pull request, read by read. @default the head it holds */
+  readonly heads?: Script<string>;
+  /** What `git rev-parse HEAD` prints in a worktree; an `Error` makes git fail with its message. */
+  readonly worktreeHead?: string | Error;
   readonly merge?: MergeOutcome;
   readonly createError?: Error;
   /** The first lookup by branch does not see the pull request yet. */
@@ -125,9 +129,18 @@ function setup(scenario: Scenario = {}) {
   const issue = { state: scenario.issue ?? "open" };
   const logged: { event: RunEvent; fields: RunLogFields }[] = [];
   const pushes: { args: readonly string[]; options: CommandOptions }[] = [];
+  /** The directories `git rev-parse HEAD` ran in. */
+  const headsAsked: string[] = [];
   const sleeps: number[] = [];
   const sonarCalls: string[] = [];
-  const counters = { checks: { n: 0 }, analyses: { n: 0 }, finds: { n: 0 } };
+  const counters = { checks: { n: 0 }, analyses: { n: 0 }, finds: { n: 0 }, heads: { n: 0 } };
+  const revParse = (cwd: string) => {
+    headsAsked.push(cwd);
+    const head = scenario.worktreeHead ?? SHA;
+    return head instanceof Error
+      ? { exitCode: 128, stdout: "", stderr: head.message }
+      : { exitCode: 0, stdout: `${head}\n`, stderr: "" };
+  };
   let time = Date.parse("2026-12-22T20:00:00.000Z");
 
   const change = (number: number, fields: Partial<PullRequest>) => {
@@ -144,7 +157,7 @@ function setup(scenario: Scenario = {}) {
     getPullRequest: async (number) => {
       const pr = prs.find((entry) => entry.number === number);
       if (!pr) throw new HttpError(`GitHub GET /pulls/${number}`, 404, "");
-      return pr;
+      return scenario.heads ? { ...pr, headSha: served(scenario.heads, counters.heads) } : pr;
     },
     createPullRequest: async (request) => {
       calls.push(`create ${request.branch}`);
@@ -246,6 +259,7 @@ function setup(scenario: Scenario = {}) {
     gatePollMs: 30_000,
     run: async (command, args, options) => {
       assert.equal(command, "git");
+      if (args[0] === "rev-parse") return revParse(options.cwd);
       pushes.push({ args, options });
       const exitCode = scenario.pushes?.[pushes.length - 1] ?? 0;
       return { exitCode, stdout: "", stderr: exitCode === 0 ? "" : "fatal: unable to access" };
@@ -267,6 +281,7 @@ function setup(scenario: Scenario = {}) {
     comments,
     logged,
     pushes,
+    headsAsked,
     sleeps,
     sonarCalls,
   };
@@ -576,6 +591,80 @@ test("the gate waits for the checks and for the analysis of the head commit", as
 
   assert.equal(result.green, true);
   assert.deepEqual(sleeps, [30_000, 30_000, 30_000]);
+});
+
+/** The commit a revise round pushed, while `SHA` is the one that was pushed before it. */
+const PUSHED = "fedcba98765";
+
+test("the gate takes no verdict of the commit before while GitHub still names it as the head", async () => {
+  // Right after the push of a revision: the pull request is read at the commit before twice, with
+  // its failed check and its red analysis, then at the commit that was pushed.
+  const { gatekeeper, calls, headsAsked, sleeps, sonarCalls } = setup({
+    prs: [PR],
+    worktreeHead: PUSHED,
+    heads: [SHA, SHA, PUSHED],
+    checks: [[FAILED], [FAILED], [{ ...PASSED, sha: PUSHED }]],
+    analyses: [analysis("ERROR"), analysis("ERROR"), analysis("OK", PUSHED)],
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF, worktree: WORKTREE });
+
+  assert.deepEqual(result, {
+    green: true,
+    summary: "SonarQube quality gate passed, 1 GitHub check passed",
+    findings: "",
+    sha: PUSHED,
+    checks: [{ ...LISTED, sha: PUSHED }],
+  });
+  // The pushed commit is asked of the worktree once, and no findings of the stale red reading.
+  assert.deepEqual(headsAsked, [WORKTREE]);
+  assert.deepEqual(sleeps, [30_000, 30_000]);
+  assert.deepEqual(sonarCalls, []);
+  assert.equal(calls.at(-1), `checks ${PUSHED}`);
+});
+
+test("a green verdict of the commit before does not pass the commit that was pushed", async () => {
+  const { gatekeeper, sleeps } = setup({
+    prs: [PR],
+    worktreeHead: PUSHED,
+    heads: [SHA, PUSHED],
+    checks: [[PASSED]],
+    analyses: [analysis("OK"), analysis("ERROR", PUSHED)],
+  });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF, worktree: WORKTREE });
+
+  assert.equal(result.green, false);
+  assert.equal(result.summary, "SonarQube quality gate failed");
+  assert.equal(result.sha, PUSHED);
+  assert.deepEqual(sleeps, [30_000]);
+});
+
+test("a pull request that never shows the pushed commit as its head gets no verdict", async () => {
+  const { gatekeeper, sleeps } = setup({ prs: [PR], worktreeHead: PUSHED });
+
+  const result = await gatekeeper.gate({ item: ITEM, pr: REF, worktree: WORKTREE });
+
+  assert.equal(result.green, false);
+  assert.equal(
+    result.summary,
+    "No verdict after 2 minutes: still waiting for GitHub to show fedcba9 as the head of the pull request",
+  );
+  assert.deepEqual(sleeps, [30_000, 30_000, 30_000]);
+});
+
+test("a worktree whose head cannot be read fails the gate before anything is asked", async () => {
+  const { gatekeeper, calls, pushes } = setup({
+    prs: [PR],
+    worktreeHead: new Error("fatal: not a git repository"),
+  });
+
+  await assert.rejects(
+    gatekeeper.gate({ item: ITEM, pr: REF, worktree: WORKTREE }),
+    /^Error: git rev-parse HEAD failed in \/repo\/\.nightshift\/worktrees\/todo-1: fatal: not a git repository$/,
+  );
+  assert.deepEqual(calls, []);
+  assert.deepEqual(pushes, []);
 });
 
 test("a red quality gate comes back with the agent's note and the findings", async () => {

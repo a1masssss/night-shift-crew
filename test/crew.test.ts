@@ -113,7 +113,9 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
       const line = [command, ...args].join(" ");
       commands.push({ line, options });
       const ready = line.includes("symbolic-ref") ? "night/todo-1\n" : "";
-      return { exitCode: 0, stdout: ready, stderr: "" };
+      // The worktree is at the commit GitHub has as the head of the pull request.
+      const stdout = line === "git rev-parse HEAD" ? `${SHA}\n` : ready;
+      return { exitCode: 0, stdout, stderr: "" };
     },
   });
   // The report the local checks leave in the worktree: without it the gate is not green.

@@ -9,8 +9,14 @@ import type {
 
 /** What GitHub and SonarQube say about a pull request at one moment. */
 export interface GateReading {
-  /** The commit at the head of the pull request. */
+  /** The commit at the head of the pull request, as GitHub names it. */
   readonly headSha: string;
+  /**
+   * The commit the crew pushed last: the head of the item's branch in its worktree. GitHub can go
+   * on naming the commit before as the head for some seconds after a push. Left out when it is
+   * not known, and the head GitHub names is then believed.
+   */
+  readonly pushedSha?: string;
   readonly checks: readonly Check[];
   /** SonarQube's last analysis of the pull request, when it has one. */
   readonly analysis?: PullRequestAnalysis;
@@ -57,6 +63,15 @@ function commitOf(checks: readonly Check[]): string | undefined {
 }
 
 /**
+ * True while GitHub names another head of the pull request than the commit the crew pushed. The
+ * checks and the analysis of such a reading are those of the commit before, so they are a verdict
+ * on nothing that will be merged.
+ */
+export function headBehind(reading: GateReading): boolean {
+  return reading.pushedSha !== undefined && reading.pushedSha !== reading.headSha;
+}
+
+/**
  * The quality gate of the head commit. An analysis of an older commit says nothing about the
  * head, so it reads as pending until SonarQube has analysed the head itself.
  */
@@ -72,8 +87,12 @@ function checksIn(reading: GateReading, state: Check["state"]): Check[] {
   return reading.checks.filter((check) => check.state === state);
 }
 
-/** Green when the quality gate passed and no check failed or is still running. */
+/**
+ * Green when the quality gate passed and no check failed or is still running. Pending, whatever
+ * the checks and the analysis say, while the pull request is not at the commit that was pushed.
+ */
 export function gateVerdict(reading: GateReading): GateVerdict {
+  if (headBehind(reading)) return "pending";
   const sonar = sonarVerdict(reading);
   if (sonar === "red" || checksIn(reading, "failed").length > 0) return "red";
   if (sonar === "pending" || checksIn(reading, "pending").length > 0) return "pending";
@@ -90,6 +109,9 @@ function plural(count: number, noun: string): string {
 
 /** What the gate still waits for. */
 function waitingFor(reading: GateReading): string {
+  if (headBehind(reading)) {
+    return `GitHub to show ${reading.pushedSha?.slice(0, 7)} as the head of the pull request`;
+  }
   const pending = checksIn(reading, "pending");
   return [
     sonarVerdict(reading) === "pending"

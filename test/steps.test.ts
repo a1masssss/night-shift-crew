@@ -10,6 +10,7 @@ import {
   coderPrompt,
   codeStep,
   conflictFeedback,
+  type GateRequest,
   gateStep,
   type Learned,
   mergeStep,
@@ -319,6 +320,31 @@ test("gate logs the commit and the checks its verdict was measured on, and no mo
       { pr: 7, summary: "Quality gate failed" },
     ],
   );
+});
+
+test("gate asks for the verdict on what the worktree of the Coder's run has checked out", async (t) => {
+  const { options } = taskFixture(tempDir(t));
+  const asked: unknown[] = [];
+  const deps = {
+    ...options.deps,
+    gatekeeper: {
+      ...options.deps.gatekeeper,
+      gate: async (request: GateRequest) => {
+        asked.push(request);
+        return { green: true, summary: "green", findings: "" };
+      },
+    },
+  };
+  const pr = { number: 7, url: "u" };
+
+  await gateStep(deps, { item, code: { worktree: "/w" }, pr });
+  // A state without a worktree, as nothing writes it today: the Gatekeeper is told of none.
+  await gateStep(deps, { item, pr });
+
+  assert.deepEqual(asked, [
+    { item: ITEM, pr, worktree: "/w" },
+    { item: ITEM, pr },
+  ]);
 });
 
 test("gate and merge need the pull request of open_pr", async (t) => {

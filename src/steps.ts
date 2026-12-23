@@ -62,6 +62,18 @@ export interface PushRequest {
   readonly lease: string;
 }
 
+/** What the Gatekeeper waits for the gate of. */
+export interface GateRequest {
+  readonly item: BacklogItem;
+  readonly pr: PullRequestRef;
+  /**
+   * The worktree the branch of the pull request was pushed from. Its head is the commit the
+   * verdict must be on: the gate waits until the pull request is at that commit. Without one the
+   * head GitHub names is believed.
+   */
+  readonly worktree?: string;
+}
+
 /** What the workflow needs from the Gatekeeper; every call is safe to repeat. */
 export interface Gatekeeper {
   /**
@@ -72,7 +84,7 @@ export interface Gatekeeper {
   /** Pushes a branch the crew rebased, over the commit that was pushed before and no other. */
   push(request: PushRequest): Promise<void>;
   /** Waits for the quality gate and the checks of the pull request, up to its timeout. */
-  gate(request: { readonly item: BacklogItem; readonly pr: PullRequestRef }): Promise<GateResult>;
+  gate(request: GateRequest): Promise<GateResult>;
   /** Merges the pull request unless it is merged already. */
   merge(request: { readonly item: BacklogItem; readonly pr: PullRequestRef }): Promise<MergeResult>;
   /** Closes the pull request, when there is one, and labels the item `needs-human`. */
@@ -404,14 +416,20 @@ function measuredOn(gate: GateResult): JsonObject {
 
 /**
  * `gate`: the SonarQube quality gate and the GitHub checks of the pull request, then the coverage
- * of the lines the branch changed.
+ * of the lines the branch changed. The verdict is waited for on the head of the Coder's worktree,
+ * the commit `open_pr` or `merge` pushed just before.
  */
 export async function gateStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
   // Out of time: the gate is not waited for, and the item goes to `revise`, which gives it up.
   if (overBudget(deps, item.id)) return { green: false, summary: TIME_BUDGET_REASON, findings: "" };
   const pr = requirePullRequest(input.pr, "gate");
-  const verdict = await deps.gatekeeper.gate({ item, pr });
+  const worktree = text(record(input.code)?.worktree);
+  const verdict = await deps.gatekeeper.gate({
+    item,
+    pr,
+    ...(worktree === "" ? {} : { worktree }),
+  });
   // The Gatekeeper's findings are clipped on their own, so the coverage findings cut none of them.
   const result = await withCoverage(deps, input, { ...verdict, findings: clip(verdict.findings) });
   deps.log?.(result.green ? "gate.passed" : "gate.failed", {

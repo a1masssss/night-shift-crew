@@ -6,6 +6,7 @@ import {
   gateFindings,
   gateSummary,
   gateVerdict,
+  headBehind,
   sonarVerdict,
   timeoutFindings,
   timeoutSummary,
@@ -54,6 +55,23 @@ test("the gate is green only when SonarQube passed and every check did", () => {
   assert.equal(gateVerdict(reading(undefined, [check("lint", "failed")])), "red");
 });
 
+test("a reading of another head than the commit that was pushed is no verdict", () => {
+  const pushed = "fedcba98765";
+  const green = reading("OK", [check("check", "passed")]);
+  const red = reading("ERROR", [check("lint", "failed")]);
+
+  // GitHub still names the commit before: what its checks and its analysis say is not asked.
+  assert.equal(headBehind({ ...green, pushedSha: pushed }), true);
+  assert.equal(gateVerdict({ ...green, pushedSha: pushed }), "pending");
+  assert.equal(gateVerdict({ ...red, pushedSha: pushed }), "pending");
+  // The head is the commit that was pushed: the reading counts as it does without one.
+  assert.equal(headBehind({ ...green, pushedSha: SHA }), false);
+  assert.equal(gateVerdict({ ...green, pushedSha: SHA }), "green");
+  assert.equal(gateVerdict({ ...red, pushedSha: SHA }), "red");
+  // No pushed commit is known: the head GitHub names is believed.
+  assert.equal(headBehind(green), false);
+});
+
 test("the summary is one line on what decided the gate", () => {
   const passed = check("check", "passed");
   const failed = [check("lint", "failed"), check("build", "failed")];
@@ -88,6 +106,11 @@ test("a gate that timed out says what it was waiting for", () => {
   assert.equal(
     timeoutSummary(reading("NONE", pending), 60_000),
     "No verdict after 1 minute: still waiting for the SonarQube analysis of abc1234 and GitHub checks (scan, deploy)",
+  );
+  // A head that never became the pushed commit is all the gate waited for.
+  assert.equal(
+    timeoutSummary({ ...reading("NONE", pending), pushedSha: "fedcba98765" }, 60_000),
+    "No verdict after 1 minute: still waiting for GitHub to show fedcba9 as the head of the pull request",
   );
   assert.equal(
     timeoutFindings(reading(undefined), 120_000),
