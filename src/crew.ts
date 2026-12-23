@@ -17,6 +17,7 @@ import { commentOnGivenUpIssue, type GivenUpCommenter } from "./issue-comment.ts
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
 import type { PublishFile } from "./publish.ts";
+import { rebaseOntoMain } from "./rebase.ts";
 import { Reporter } from "./reporter.ts";
 import { askAgent } from "./roles/ask.ts";
 import { CONVENTIONS_INSTRUCTIONS, createReviewer, gatekeeperAgent } from "./roles/gatekeeper.ts";
@@ -216,6 +217,20 @@ function crewReporter(setup: CrewSetup, parts: ReporterParts): Reporter {
 }
 
 /**
+ * The rebase of an item's branch onto the latest `origin/main`, before `open_pr` and before
+ * `merge`. `main` is fetched the way the base is as an item starts: from the repository's HTTPS
+ * URL, with the token in the environment of that command alone.
+ */
+function mainRebase(setup: CrewSetup, run: RunCommand): NonNullable<TaskDeps["rebase"]> {
+  const fetch = {
+    remote: githubRemote(setup.config.target.repo),
+    args: gitCredentialArgs(),
+    env: gitCredentialEnv(setup.secrets.githubToken),
+  };
+  return (worktree) => rebaseOntoMain(worktree, { run, fetch });
+}
+
+/**
  * Builds the crew on the real services: the Scout, the Planner and Gatekeeper agents on the
  * configured model, Tirion as the Coder, git worktrees inside the target checkout, GitHub,
  * SonarQube, the memory of lessons the Planner recalls and the Reporter. Tests replace the outside world through the optional fields of the setup.
@@ -262,6 +277,7 @@ export function createCrew(setup: CrewSetup): Crew {
     }),
     ledger,
     reviseRounds: config.limits.reviseRounds,
+    rebase: mainRebase(setup, run),
     budget: { itemMinutes: config.limits.itemMinutes, readLog: setup.readLog ?? (() => []) },
     findings: {
       maxChars: config.limits.findingsMaxChars,

@@ -31,6 +31,7 @@ import type {
   OpenedPullRequest,
   OpenPrRequest,
   PullRequestRef,
+  PushRequest,
   StepLog,
 } from "./steps.ts";
 import { outputTail, type RunCommand } from "./worktree.ts";
@@ -113,13 +114,14 @@ export function githubRemote(repo: string): string {
 
 /**
  * The `git push` of an item's branch. The branch belongs to the crew and the worktree is its
- * source of truth, so a branch the Coder rewrote replaces what was pushed before.
+ * source of truth, so a branch the Coder rewrote replaces what was pushed before. With a `lease`,
+ * the commit that was pushed before, the push goes through only while the remote branch is still
+ * at that commit: a branch the crew rebased replaces the commits the gate analysed and no others.
  */
-export function pushArgs(remote: string, branch: string): string[] {
-  return [
-    ...gitCredentialArgs(),
-    ...["push", "--force", remote, `refs/heads/${branch}:refs/heads/${branch}`],
-  ];
+export function pushArgs(remote: string, branch: string, lease?: string): string[] {
+  const ref = `refs/heads/${branch}`;
+  const force = lease === undefined ? "--force" : `--force-with-lease=${ref}:${lease}`;
+  return [...gitCredentialArgs(), ...["push", force, remote, `${ref}:${ref}`]];
 }
 
 export function pullRequestTitle(item: BacklogItem): string {
@@ -268,9 +270,15 @@ export class CrewGatekeeper implements Gatekeeper {
     return this.#options.github.findPullRequest(branch);
   }
 
-  async #push(branch: string, worktree: string): Promise<void> {
+  /** Pushes a branch the crew rebased, over the commit `lease` that was pushed before it. */
+  async push(request: PushRequest): Promise<void> {
+    await this.#push(request.branch, request.worktree, request.lease);
+  }
+
+  async #push(branch: string, worktree: string, lease?: string): Promise<void> {
+    const args = pushArgs(this.#options.remote, branch, lease);
     for (let attempt = 1; ; attempt += 1) {
-      const result = await this.#options.run("git", pushArgs(this.#options.remote, branch), {
+      const result = await this.#options.run("git", args, {
         cwd: worktree,
         timeoutMs: PUSH_TIMEOUT_MS,
         env: gitCredentialEnv(this.#options.token),

@@ -8,9 +8,11 @@ import type { Lesson } from "../src/memory.ts";
 import {
   coderPrompt,
   codeStep,
+  conflictFeedback,
   gateStep,
   type Learned,
   mergeStep,
+  openPrStep,
   overBudget,
   recordStep,
   reviseStep,
@@ -176,6 +178,78 @@ test("revise names the step that failed in this pass, not an older one", async (
     cause: "gate",
     feedback: "Coverage on new code is 61%",
   });
+});
+
+const CONFLICT = {
+  cause: "conflict",
+  feedback: "Rebasing onto origin/main stops on conflicts in these files:\n- src/list.ts",
+};
+
+test("a conflict prompt names origin/main and says how the branch is to be rebased", () => {
+  const prompt = coderPrompt(ITEM, "Goal: fix it.", { round: 1, ...CONFLICT });
+
+  assert.match(prompt, /^Revise round 1 for the work item/);
+  assert.match(prompt, /Your branch conflicts with the latest `origin\/main`\./);
+  assert.match(prompt, /tried `git rebase origin\/main`, which it aborted/);
+  assert.match(prompt, /without a fetch, and resolve the conflicts:\nRebasing onto origin\/main/);
+  assert.match(prompt, /- src\/list\.ts\n\nFix this on the same branch/);
+  assert.equal(conflictFeedback(["src/list.ts"]), CONFLICT.feedback);
+});
+
+test("revise names a conflict by the step that met it in this pass, not an older one", async (t) => {
+  const { options } = taskFixture(tempDir(t));
+  const passed = { item, code: { ok: true }, verify: { passed: true } };
+  const opened = { number: 1, url: "https://github.example/pull/1", opened: true };
+  const older = { merged: false, revise: true, cause: "conflict", feedback: "an older conflict" };
+
+  // `open_pr` met it: the gate and the merge of an earlier pass say nothing of this one.
+  const openPr = await reviseStep(options.deps, {
+    ...passed,
+    pr: { ...opened, opened: false, ...CONFLICT },
+    gate: { green: false, findings: "an older finding" },
+    merge: older,
+  });
+  // `merge` met it, after a green gate.
+  const merge = await reviseStep(options.deps, {
+    ...passed,
+    pr: opened,
+    gate: { green: true },
+    merge: { merged: false, revise: true, ...CONFLICT },
+  });
+  // A red gate: `merge` did not run in this pass.
+  const gate = await reviseStep(options.deps, {
+    ...passed,
+    pr: opened,
+    gate: { green: false, findings: "finding 3" },
+    merge: older,
+  });
+
+  assert.deepEqual(openPr, { round: 1, exhausted: false, ...CONFLICT });
+  assert.deepEqual(merge, { round: 1, exhausted: false, ...CONFLICT });
+  assert.deepEqual(gate, { round: 1, exhausted: false, cause: "gate", feedback: "finding 3" });
+});
+
+test("open_pr and merge stop at a conflict, and keep the pull request of an earlier pass", async (t) => {
+  const { world, options } = taskFixture(tempDir(t));
+  const rebase = async () => ({ status: "conflict", files: ["src/list.ts"] }) as const;
+  const deps = { ...options.deps, rebase };
+  const code = { ok: true, branch: "night/todo-1", worktree: "/worktrees/todo-1" };
+  const pr = { number: 1, url: "https://github.example/pull/1" };
+
+  const first = await openPrStep(deps, { item, code, brief: "b", previous: null });
+  const later = await openPrStep(deps, {
+    item,
+    code,
+    brief: "b",
+    previous: { ...pr, opened: true },
+  });
+  const merge = await mergeStep(deps, { item, code, pr });
+
+  assert.deepEqual(first, { opened: false, ...CONFLICT });
+  assert.deepEqual(later, { ...pr, opened: false, ...CONFLICT });
+  assert.deepEqual(merge, { merged: false, revise: true, ...CONFLICT });
+  // Nothing was pushed, opened, waited for or merged.
+  assert.deepEqual(world.started(), []);
 });
 
 test("verify keeps the end of a long output", async (t) => {

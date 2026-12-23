@@ -136,6 +136,15 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   assert.equal(commands[1]?.line, `git -C ${worktree} symbolic-ref --short HEAD`);
   const check = commands.find(({ line }) => line === "npm run check");
   assert.equal(check?.options.cwd, worktree);
+  // Before open_pr and before merge the branch is rebased there, onto a main fetched like the base.
+  const inWorktree = commands.filter(({ options }) => options.cwd === worktree);
+  const fetches = inWorktree.filter(({ line }) => line.includes(" fetch "));
+  assert.deepEqual(
+    fetches.map(({ line }) => line),
+    Array(2).fill(["git", ...fetchBaseArgs(REMOTE)].join(" ")),
+  );
+  assert.deepEqual(fetches[0]?.options.env, commands[0]?.options.env);
+  assert.equal(inWorktree.filter(({ line }) => line === "git rebase origin/main").length, 2);
   // Once merged, the Gatekeeper agent was asked for the conventions the change followed.
   assert.deepEqual(world.started(), ["plan", "code", "conventions"]);
   const [asked] = world.startsOf("conventions");

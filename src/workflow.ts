@@ -98,8 +98,9 @@ function isTrue(field: string) {
 /**
  * The workflow of one backlog item: plan, code, verify, open_pr, gate, then merge or revise, and
  * record. Omega allows one loop through a step, so every failure (a failed Tirion run, failed
- * local checks, a red gate) goes through `revise`, which counts the round and sends the item
- * back to `code` with the failure, or gives up after the limit. Each trip is one revise round.
+ * local checks, a branch that conflicts with `origin/main` before `open_pr` or before `merge`, a
+ * red gate) goes through `revise`, which counts the round and sends the item back to `code` with
+ * the failure, or gives up after the limit. Each trip is one revise round.
  */
 export function defineTaskWorkflow(deps: TaskDeps, planner: OmegaAgent): OmegaWorkflow {
   const step = (id: TaskStep, body: StepBody, args: JsonObject) =>
@@ -112,14 +113,15 @@ export function defineTaskWorkflow(deps: TaskDeps, planner: OmegaAgent): OmegaWo
       agentStep("plan", planner, { input: PLANNER_INPUT_TEMPLATE }),
       step("code", codeStep, { brief: BRIEF, previous: CODE, feedback: REVISE }),
       step("verify", verifyStep, { code: CODE }),
-      step("open_pr", openPrStep, { code: CODE, brief: BRIEF }),
+      step("open_pr", openPrStep, { code: CODE, brief: BRIEF, previous: PR }),
       step("gate", gateStep, { pr: PR }),
-      step("merge", mergeStep, { pr: PR }),
+      step("merge", mergeStep, { code: CODE, pr: PR }),
       step("revise", reviseStep, {
         code: CODE,
         verify: VERIFY,
         gate: GATE,
         pr: PR,
+        merge: MERGE,
         previous: REVISE,
       }),
       step("record", recordStep, { code: CODE, pr: PR, gate: GATE, merge: MERGE, revise: REVISE }),
@@ -130,12 +132,14 @@ export function defineTaskWorkflow(deps: TaskDeps, planner: OmegaAgent): OmegaWo
       workflowEdge("code", "revise", { kind: "fallback" }),
       workflowEdge("verify", "open_pr", isTrue("passed")),
       workflowEdge("verify", "revise", { kind: "fallback" }),
-      workflowEdge("open_pr", "gate"),
+      workflowEdge("open_pr", "gate", isTrue("opened")),
+      workflowEdge("open_pr", "revise", { kind: "fallback" }),
       workflowEdge("gate", "merge", isTrue("green")),
       workflowEdge("gate", "revise", { kind: "fallback" }),
       workflowLoopEdge("revise", "code", { until: exhausted, maxPasses: deps.reviseRounds + 1 }),
       workflowEdge("revise", "record", { condition: exhausted }),
-      workflowEdge("merge", "record"),
+      workflowEdge("merge", "revise", isTrue("revise")),
+      workflowEdge("merge", "record", { kind: "fallback" }),
     ],
     entryNodeIds: ["plan"],
     outputNodeId: "record",
