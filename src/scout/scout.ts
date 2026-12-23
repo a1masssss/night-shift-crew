@@ -9,7 +9,13 @@ import {
   tool,
   toolStep,
 } from "@future-agi/omega-core";
-import type { NightshiftConfig, ReadTextFile, Secrets, SourceName } from "../config.ts";
+import type {
+  NightshiftConfig,
+  ReadTextFile,
+  Secrets,
+  SourceName,
+  SourceWeights,
+} from "../config.ts";
 import { GitHubClient } from "../github.ts";
 import { asRecord, asRecords, asString, type Fetch, type Sleep } from "../http.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson, itemToJson } from "../item.ts";
@@ -114,11 +120,26 @@ function sourceResult(output: ScanOutput, source: WorkSource): SourceResult {
   };
 }
 
+/** The weight the configuration gives a source: 0 for a source it does not name. */
+export function sourceWeight(weights: SourceWeights, source: string): number {
+  return Object.entries(weights).find(([name]) => name === source)?.[1] ?? 0;
+}
+
+/** The item with the weight of its source added to its priority. */
+function weighted(item: BacklogItem, weights: SourceWeights): BacklogItem {
+  return { ...item, priority: item.priority + sourceWeight(weights, item.source) };
+}
+
 /**
- * The backlog of a finished scan: each id once, the lowest priority number first. A source whose
- * step failed, or never ran because an earlier step stopped the run, is a failure.
+ * The backlog of a finished scan: each id once, the lowest priority number first, where the
+ * priority of an item is the one its source gave it plus the weight of that source. A source
+ * whose step failed, or never ran because an earlier step stopped the run, is a failure.
  */
-export function readScan(output: ScanOutput, sources: readonly WorkSource[]): Backlog {
+export function readScan(
+  output: ScanOutput,
+  sources: readonly WorkSource[],
+  weights: SourceWeights = {},
+): Backlog {
   const results = sources.map((source) => ({
     source: source.name,
     result: sourceResult(output, source),
@@ -129,7 +150,9 @@ export function readScan(output: ScanOutput, sources: readonly WorkSource[]): Ba
   }
   return {
     // The sort is stable: items of one priority stay in the order of their sources.
-    items: [...byId.values()].sort((a, b) => a.priority - b.priority),
+    items: [...byId.values()]
+      .map((item) => weighted(item, weights))
+      .sort((a, b) => a.priority - b.priority),
     failures: results.flatMap(({ source, result }) =>
       result.error === undefined ? [] : [{ source, error: result.error }],
     ),
@@ -141,6 +164,8 @@ export interface ScoutOptions {
   readonly sources: readonly WorkSource[];
   /** The longest one source may take. @default 5 minutes */
   readonly sourceTimeoutMs?: number;
+  /** Added to the priority of each source's items before they are ordered. @default no weights */
+  readonly sourceWeights?: SourceWeights;
 }
 
 /**
@@ -153,10 +178,12 @@ const EDGE_SUPERSTEPS = 2;
 export class Scout {
   readonly #sources: readonly WorkSource[];
   readonly #timeoutMs: number;
+  readonly #weights: SourceWeights;
 
   constructor(options: ScoutOptions) {
     this.#sources = options.sources;
     this.#timeoutMs = options.sourceTimeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS;
+    this.#weights = options.sourceWeights ?? {};
   }
 
   /** The names of the sources a scan reads. */
@@ -177,7 +204,7 @@ export class Scout {
       maxSupersteps: this.#sources.length + EDGE_SUPERSTEPS,
     });
     const output: AgentWorkflowRunOutput = await runner.run(workflow, { input: {} });
-    return readScan(output, this.#sources);
+    return readScan(output, this.#sources, this.#weights);
   }
 }
 
@@ -236,5 +263,8 @@ export function createSources(setup: ScoutSetup): WorkSource[] {
 
 /** The Scout of the configured target repository and SonarQube project. */
 export function createScout(setup: ScoutSetup): Scout {
-  return new Scout({ sources: createSources(setup) });
+  return new Scout({
+    sources: createSources(setup),
+    sourceWeights: setup.config.sourceWeights ?? {},
+  });
 }
