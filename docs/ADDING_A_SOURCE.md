@@ -153,7 +153,7 @@ Pick a value by where the new work belongs among what the sources yield today:
    ```
 
    `SOURCE_BUILDERS` is a `Record<SourceName, ...>`, so `npm run typecheck` fails until every name has a builder. A `ScoutSetup` carries the configuration, the `githubToken` and `sonarqubeToken` secrets, `run` for programs, and optional `fetch`, `sleep`, `readText` and `files` that tests replace.
-4. **Name its credential, in `src/cli.ts`, if it has one.** `SOURCE_SECRETS` maps a source to the secret it reads with, so that `scout` asks only for the credentials of the enabled sources. The TODO source reads no API and has no entry. The secrets and their environment variables are in `SECRET_ENV` (`src/config.ts`): `githubToken` comes from `GITHUB_TOKEN` and `sonarqubeToken` from `SONARQUBE_TOKEN`. A source never reads the environment itself.
+4. **Name its credential, in `src/cli.ts`, if it has one.** `SOURCE_SECRETS` maps a source to the secret it reads with, so that `scout` asks only for the credentials of the enabled sources. The TODO source reads no API and has no entry. The secrets and their environment variables are in `SECRET_ENV` (`src/env.ts`, the one module that reads the environment): `githubToken` comes from `GITHUB_TOKEN` and `sonarqubeToken` from `SONARQUBE_TOKEN`. A source never reads the environment itself.
 5. **Enable it, in `nightshift.config.json`.** Without a `sources` setting every source is on. The file in this repository lists its sources, so add the name there:
 
    ```json

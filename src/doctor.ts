@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { type Env, type NightshiftConfig, SECRET_ENV } from "./config.ts";
+import type { NightshiftConfig, SecretName } from "./config.ts";
+import { type EnvSource, inspectEnv, pickEnv, SECRET_ENV } from "./env.ts";
 import { GITHUB_API_URL, githubHeaders } from "./github.ts";
 import type { Fetch, HttpRequestInit, HttpResponse } from "./http.ts";
 import { QUALITY_GATE_PATH, SONAR_BASE_URLS, sonarHeaders } from "./sonar.ts";
@@ -32,7 +33,8 @@ export interface Machine {
 }
 
 export interface DoctorDeps extends Machine {
-  readonly env: Env;
+  /** The environment as the process holds it; the checks read it through `src/env.ts`. */
+  readonly env: EnvSource;
   /** The configuration with the target checkout as an absolute path; undefined when unusable. */
   readonly config: NightshiftConfig | undefined;
   /** Makes the runner of git in a directory. */
@@ -77,9 +79,9 @@ function checkNode(found: string): DoctorCheck {
 }
 
 /** Looks the program up in the directories of `PATH`; it is not run. */
-function checkOnPath(program: string, deps: DoctorDeps): DoctorCheck {
-  const dirs = (deps.env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
-  const found = dirs.some((dir) => deps.isExecutable(join(dir, program)));
+function checkOnPath(program: string, path: string, machine: Machine): DoctorCheck {
+  const dirs = path.split(delimiter).filter((dir) => dir !== "");
+  const found = dirs.some((dir) => machine.isExecutable(join(dir, program)));
   return verdict(`${program} on PATH`, found ? undefined : "not found");
 }
 
@@ -88,8 +90,8 @@ function isSet(value: string | undefined): value is string {
   return value !== undefined && value.trim() !== "";
 }
 
-function checkCredential(variable: string, env: Env): DoctorCheck {
-  return verdict(variable, isSet(env[variable]) ? undefined : "not set");
+function checkCredential(variable: string, value: string | undefined): DoctorCheck {
+  return verdict(variable, isSet(value) ? undefined : "not set");
 }
 
 /** One authenticated read of a service. */
@@ -124,21 +126,21 @@ async function checkRead(probe: ReadProbe, fetch: Fetch): Promise<DoctorCheck> {
   return verdict(probe.name, await readFailure(probe, fetch));
 }
 
-function githubProbe({ env, config }: DoctorDeps): ReadProbe {
+function githubProbe(token: string | undefined, config: DoctorDeps["config"]): ReadProbe {
   return {
     name: "GitHub repository read",
-    token: env[SECRET_ENV.githubToken],
+    token,
     url: config && `${GITHUB_API_URL}/repos/${config.target.repo}`,
     headers: githubHeaders,
   };
 }
 
 /** The read the crew makes for the quality gate of the main branch. */
-function sonarProbe({ env, config }: DoctorDeps): ReadProbe {
+function sonarProbe(token: string | undefined, config: DoctorDeps["config"]): ReadProbe {
   const query = new URLSearchParams({ projectKey: config?.sonar.projectKey ?? "" });
   return {
     name: "SonarQube project read",
-    token: env[SECRET_ENV.sonarqubeToken],
+    token,
     url: config && `${SONAR_BASE_URLS[config.sonar.region]}${QUALITY_GATE_PATH}?${query}`,
     headers: sonarHeaders,
   };
@@ -167,6 +169,8 @@ async function checkoutFailure(deps: DoctorDeps, gitFound: boolean): Promise<str
   }
 }
 
+const SECRET_NAMES = Object.keys(SECRET_ENV) as SecretName[];
+
 function formatCheck(check: DoctorCheck): string {
   return `${check.name}: ${check.reason ?? "ok"}`;
 }
@@ -176,14 +180,17 @@ function formatCheck(check: DoctorCheck): string {
  * whatever the ones before it found.
  */
 export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
-  const git = checkOnPath("git", deps);
+  // A credential that is missing is left out of `found`, and is a failed check further down.
+  const found = inspectEnv(deps.env).values;
+  const { path } = pickEnv(deps.env, ["path"]);
+  const git = checkOnPath("git", path, deps);
   const checks = [
     checkNode(deps.nodeVersion),
     git,
-    checkOnPath("tirion", deps),
-    ...Object.values(SECRET_ENV).map((variable) => checkCredential(variable, deps.env)),
-    await checkRead(githubProbe(deps), deps.fetch),
-    await checkRead(sonarProbe(deps), deps.fetch),
+    checkOnPath("tirion", path, deps),
+    ...SECRET_NAMES.map((name) => checkCredential(SECRET_ENV[name], found[name])),
+    await checkRead(githubProbe(found.githubToken, deps.config), deps.fetch),
+    await checkRead(sonarProbe(found.sonarqubeToken, deps.config), deps.fetch),
     verdict("clean checkout", await checkoutFailure(deps, git.ok)),
   ];
   return {
