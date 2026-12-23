@@ -179,6 +179,7 @@ test("the facts are the items of this run, its restarts and the quality at both 
     quality: { start: { issues: 12, coverage: 81.44 }, end: { issues: 9, coverage: 83 } },
     stepDurations: [],
     flakyChecks: [],
+    skipped: [],
     pending: pending(2),
     pendingTotal: 2,
   });
@@ -229,6 +230,72 @@ test("a shift without a flaky check has no section for them", () => {
   assert.deepEqual(flakyLines([]), []);
   assert.doesNotMatch(renderFacts(facts), /Flaky checks/);
   assert.doesNotMatch(renderReport(facts), /Flaky checks/);
+});
+
+/** The lines of the run with others among them, in the order of their times as a log has them. */
+function withLines(...added: RunLogEntry[]): RunLogEntry[] {
+  return [...ENTRIES, ...added].sort((a, b) => a.ts.localeCompare(b.ts));
+}
+
+/** The `backlog.scanned` line of a scan that left these quarantined items out. */
+function scanned(minutes: number, skipped: { id: string; reason: string }[]): RunLogEntry {
+  return logged(minutes, "backlog.scanned", { items: 5, pending: 1, skipped });
+}
+
+test("the report lists the quarantined items the shift skipped, by id, each with its reason", () => {
+  const entries = withLines(
+    scanned(1.5, [
+      { id: "todo-2", reason: "The owner\n is on it" },
+      { id: "github-issue-73", reason: "Waits for a decision" },
+      // Taken off the list during the night: the restart took it, and it is an item of the report.
+      { id: "dep-1", reason: "Breaks the build" },
+    ]),
+    // A later scan names an item again, and one whose reason is blank.
+    scanned(35, [
+      { id: "todo-2", reason: "The owner is on it" },
+      { id: "Zeta", reason: " " },
+    ]),
+    flaky(36, "sonar-1", { check: "lint", source: "github", sha: "abc1234def5678" }),
+  );
+
+  const facts = collectFacts({ ...INPUT, entries, pending: pending(3) });
+
+  // By `localeCompare`, which puts `todo-2` before `Zeta`: a bare sort would put `Zeta` first.
+  assert.deepEqual(facts.skipped, [
+    { id: "github-issue-73", reason: "Waits for a decision" },
+    { id: "todo-2", reason: "The owner is on it" },
+    { id: "Zeta", reason: " " },
+  ]);
+  // After the items and before the flaky checks, one line each.
+  const section = [
+    "",
+    "## Skipped",
+    "- `github-issue-73`: Waits for a decision\n- `todo-2`: The owner is on it\n- `Zeta`",
+    "## Flaky checks",
+  ];
+  const rendered = renderFacts(facts);
+  assert.ok(rendered.includes(section.join("\n\n")), rendered);
+  assert.ok(rendered.indexOf("## Failed") < rendered.indexOf("## Skipped"), rendered);
+  assert.match(renderReport(facts), /\n## Skipped\n\n- `github-issue-73`: /);
+  // A skipped item is neither merged nor failed, and it does not wait for the next shift.
+  const plain = collectFacts(INPUT);
+  assert.deepEqual(headlineNumbers(facts), headlineNumbers(plain));
+  assert.equal(renderReportJson(facts), renderReportJson(plain));
+  assert.deepEqual(
+    facts.pending.map((item) => item.id),
+    ["todo-1", "todo-3"],
+  );
+  assert.equal(facts.pendingTotal, 2);
+  assert.doesNotMatch(nextFromBacklog(facts), /todo-2/);
+});
+
+test("a shift that skipped nothing has no section for it", () => {
+  const unnamed = withLines(logged(1.5, "backlog.scanned", { items: 5, pending: 1 }));
+  const facts = collectFacts({ ...INPUT, entries: unnamed });
+
+  assert.deepEqual(facts.skipped, []);
+  assert.doesNotMatch(renderFacts(facts), /Skipped/);
+  assert.equal(renderReport(facts), renderReport(collectFacts(INPUT)));
 });
 
 test("without a reading now the last one logged for a report is the end of the shift", () => {

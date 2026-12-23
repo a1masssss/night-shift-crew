@@ -10,6 +10,7 @@ import type { Ledger, LedgerEntry } from "./ledger.ts";
 import { flakyLesson, type Lesson } from "./memory.ts";
 import type { RunNotifier } from "./notify.ts";
 import { holdWhilePaused, type PauseCheck } from "./pause.ts";
+import { type QuarantineEntry, quarantinedAmong, quarantineReasons } from "./quarantine.ts";
 import {
   type IntervalTimers,
   type RunEvent,
@@ -159,6 +160,12 @@ export interface SupervisorOptions {
    * other starts until the file is gone. @default never
    */
   readonly paused?: PauseCheck;
+  /**
+   * Reads the quarantine list (`.nightshift/quarantine.json`): the items the crew must not take.
+   * It is read once, as the run starts and before anything is logged, and a list that throws ends
+   * the run there, with no item taken. @default no item is quarantined
+   */
+  readonly quarantine?: () => readonly QuarantineEntry[];
   /** Extra detail for each heartbeat (`Activity.detail`). */
   readonly heartbeatDetail?: () => JsonObject;
   /**
@@ -237,6 +244,14 @@ export function pendingItems(
   return backlog.items.filter((item) => !ledger.has(item.id));
 }
 
+/** The items the crew takes of the ones given: the ones the quarantine list does not hold. */
+export function withoutQuarantined(
+  items: readonly BacklogItem[],
+  quarantined: Pick<ReadonlyMap<string, string>, "has">,
+): BacklogItem[] {
+  return items.filter((item) => !quarantined.has(item.id));
+}
+
 /**
  * True within the last `lastStartMinutes` before the end time, from the very minute they begin:
  * an item started then would be drained before it is done. Never true for 0 minutes, which turns
@@ -254,7 +269,7 @@ export function isWindingDown(
 /**
  * The long-running process of a night: resumes what an earlier process left in flight, then
  * takes the next backlog item that is not in the ledger and runs its workflow, until the end
- * time. It keeps no state of its own. The run log, the ledger and the checkpoints are on disk, so
+ * time. An item on the quarantine list is never taken. It keeps no state of its own. The run log, the ledger and the checkpoints are on disk, so
  * a process killed at any moment is replaced by one that carries on.
  */
 export class Supervisor {
@@ -273,6 +288,8 @@ export class Supervisor {
   #nextScanAt: string | undefined;
   #publishedAt = 0;
   #publishing: Promise<void> | undefined;
+  /** The reason of each quarantined item, by its id: the list as it was when the run started. */
+  #quarantined: ReadonlyMap<string, string> = new Map();
 
   constructor(options: SupervisorOptions) {
     this.#options = options;
@@ -284,6 +301,8 @@ export class Supervisor {
 
   async run(): Promise<SupervisorResult> {
     const { log, resumed, endAt } = this.#options;
+    // First of all: a list that cannot be read stops the run before it takes anything.
+    this.#quarantined = quarantineReasons(this.#options.quarantine?.() ?? []);
     log.append(resumed ? "run.resumed" : "run.started", {
       role: "supervisor",
       detail: { endAt: endAt.toISOString() },
@@ -365,11 +384,14 @@ export class Supervisor {
     return !this.#drain.signal.aborted;
   }
 
-  /** The items an earlier process left in flight go first: each continues from its checkpoint. */
+  /**
+   * The items an earlier process left in flight go first: each continues from its checkpoint. One
+   * that was quarantined since is left as it is, checkpoint and all, until it is off the list.
+   */
   async #resumeInFlight(): Promise<void> {
     for (const id of this.#options.checkpoints.items()) {
       if (!this.#open()) return;
-      const item = this.#inFlight(id);
+      const item = this.#quarantined.has(id) ? undefined : this.#inFlight(id);
       if (item) await this.#resume(item);
     }
   }
@@ -491,11 +513,17 @@ export class Supervisor {
     }
   }
 
-  /** Refreshes the backlog and returns its most urgent item that is not in the ledger. */
+  /**
+   * Refreshes the backlog and returns its most urgent item that is neither in the ledger nor
+   * quarantined. The quarantined items the scan left out are named in its line of the log, each
+   * with its reason: the morning report lists them as skipped.
+   */
   async #next(): Promise<BacklogItem | undefined> {
     const { ledger, log } = this.#options;
     const backlog = await this.#scan();
-    const pending = pendingItems(backlog, ledger);
+    const unfinished = pendingItems(backlog, ledger);
+    const pending = withoutQuarantined(unfinished, this.#quarantined);
+    const skipped = quarantinedAmong(unfinished, this.#quarantined);
     this.#emptyScans = pending.length === 0 ? this.#emptyScans + 1 : 0;
     const failures = backlog.failures.map(({ source, error }) => ({ source, error }));
     log.append("backlog.scanned", {
@@ -503,6 +531,7 @@ export class Supervisor {
       detail: {
         items: backlog.items.length,
         pending: pending.length,
+        ...(skipped.length === 0 ? {} : { skipped: skipped.map((entry) => ({ ...entry })) }),
         ...(failures.length === 0 ? {} : { failures }),
       },
     });

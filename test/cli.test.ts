@@ -25,6 +25,7 @@ import { EXIT_CODES, type ExitCode } from "../src/exit-codes.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
 import { MEMORY_FLAGS, MEMORY_USAGE } from "../src/memory-command.ts";
+import { NO_QUARANTINED, QUARANTINE_USAGE, REASON_FLAG } from "../src/quarantine.ts";
 import { RunLog, readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
 import { TIMELINE_USAGE } from "../src/timeline-command.ts";
@@ -1528,6 +1529,151 @@ test("memory lists and prunes the lessons of the checkout, without a configurati
   assert.match(usageOf("memory"), /^ {7}.* memory prune --older-than <days> \[--dry-run\]$/m);
 });
 
+test("quarantine adds, lists and removes the items of .nightshift/quarantine.json, without a configuration or a credential", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const file = join(dir, ".nightshift", "quarantine.json");
+  const add = (id: string, reason: string) =>
+    main(["quarantine", "add", id, REASON_FLAG, reason], context);
+
+  assert.equal(await main(["quarantine", "list"], context), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), [NO_QUARANTINED]);
+  assert.deepEqual(readdirSync(dir), []);
+
+  assert.equal(await add("todo-1", "The owner is on it"), EXIT_CODES.OK);
+  assert.equal(await add("github-issue-73", "Waits for a decision"), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), ["Quarantined todo-1.", "Quarantined github-issue-73."]);
+  // A JSON array of the two fields, sorted by id, and nothing beside it: no temporary file stayed.
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [
+    { id: "github-issue-73", reason: "Waits for a decision" },
+    { id: "todo-1", reason: "The owner is on it" },
+  ]);
+  assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["quarantine.json"]);
+
+  assert.equal(await main(["quarantine", "list"], context), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), [
+    "github-issue-73\tWaits for a decision",
+    "todo-1\tThe owner is on it",
+  ]);
+  assert.equal(await main(["quarantine", "remove", "todo-1"], context), EXIT_CODES.OK);
+  assert.deepEqual(out.splice(0), ["Removed todo-1 from the quarantine list."]);
+  assert.deepEqual(err, []);
+
+  // Each failure is exit 1 and leaves the file as it is.
+  const before = readFileSync(file, "utf8");
+  assert.equal(await add("github-issue-73", "Another reason"), EXIT_CODES.FAILURE);
+  assert.equal(await main(["quarantine", "remove", "todo-1"], context), EXIT_CODES.FAILURE);
+  assert.equal(await main(["quarantine"], context), EXIT_CODES.FAILURE);
+  assert.equal(await main(["quarantine", "add", "todo-2"], context), EXIT_CODES.FAILURE);
+  assert.deepEqual(err.splice(0), [
+    "github-issue-73 is already quarantined; nothing was changed.",
+    "todo-1 is not quarantined; nothing was changed.",
+    QUARANTINE_USAGE,
+    QUARANTINE_USAGE,
+  ]);
+  assert.equal(readFileSync(file, "utf8"), before);
+  writeFileSync(file, "{ not json");
+  assert.equal(await main(["quarantine", "list"], context), EXIT_CODES.FAILURE);
+  assert.deepEqual(err, [`The quarantine list ${file} cannot be read: it is not valid JSON`]);
+  assert.equal(readFileSync(file, "utf8"), "{ not json");
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+});
+
+test("quarantine and its --reason are in the usage and in both completion scripts, from the command table", () => {
+  const command = COMMAND_TABLE.commands.get("quarantine");
+
+  assert.deepEqual(command?.flags, [REASON_FLAG]);
+  assert.ok(
+    USAGE.split("\n").some(
+      (line) => line.startsWith("  quarantine ") && line.endsWith(String(command?.summary)),
+    ),
+  );
+  assert.ok(usageOf("quarantine").startsWith(`${QUARANTINE_USAGE}\n\n`));
+  assert.ok(usageOf("quarantine").includes("  --reason <text>  "));
+  for (const shell of ["bash", "zsh"] as const) {
+    const script = completionScript(shell, COMMAND_TABLE);
+    assert.ok(script.includes("      quarantine) flags='--reason --config' ;;"), shell);
+    assert.match(script, /candidates='[^']*\bquarantine\b[^']*'/, shell);
+  }
+});
+
+test("start takes no quarantined item and names it as skipped in the run log", async (t) => {
+  const { context, store, dir, deleted } = setup(t);
+  const reason = "Waits for a decision";
+  assert.equal(
+    await main(["quarantine", "add", ITEM.id, REASON_FLAG, reason], context),
+    EXIT_CODES.OK,
+  );
+
+  assert.equal(await main(["start"], context), EXIT_CODES.OK);
+
+  const run = store.load();
+  assert.ok(run);
+  const logged = readRunLog(join(dir, "runs", `${run.runId}.jsonl`));
+  assert.ok(!logged.some((entry) => entry.event === "item.started"));
+  assert.deepEqual(logged.find((entry) => entry.event === "backlog.scanned")?.detail, {
+    items: 1,
+    pending: 0,
+    skipped: [{ id: ITEM.id, reason }],
+  });
+  assert.equal(logged.at(-1)?.event, "run.finished");
+  assert.deepEqual(logged.at(-1)?.detail, { items: 0 });
+  assert.deepEqual(deleted, []);
+  assert.equal(
+    new Ledger({ path: statePaths(join(dir, ".nightshift")).ledger }).has(ITEM.id),
+    false,
+  );
+});
+
+test("start --dry-run leaves the quarantined items out of what it would take", async (t) => {
+  const { commandRunner } = backlogCommands();
+  const { context, out, err } = setup(t, {
+    sources: ["dependencies", "todo"],
+    context: { commandRunner },
+  });
+  const quarantined = "dependency-left-1.2.3";
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_CODES.OK);
+  assert.equal(out.splice(0).filter((line) => line.includes(quarantined)).length, 1);
+  assert.equal(
+    await main(["quarantine", "add", quarantined, REASON_FLAG, "Pinned"], context),
+    EXIT_CODES.OK,
+  );
+  out.length = 0;
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_CODES.OK);
+
+  assert.equal(out.length, 2);
+  assert.deepEqual(
+    out.filter((line) => line.includes(quarantined)),
+    [],
+  );
+  assert.deepEqual(err, []);
+});
+
+test("start fails closed on a quarantine list that cannot be read: no lock, no run, no item", async (t) => {
+  for (const argv of [["start"], ["start", DRY_RUN_FLAG]]) {
+    const { context, out, err, dir, store, setups, commands } = setup(t);
+    const file = join(dir, ".nightshift", "quarantine.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"id":"todo-1"}');
+
+    assert.equal(await main(argv, context), EXIT_CODES.FAILURE, argv.join(" "));
+
+    assert.deepEqual(err, [
+      `nightshift start failed: The quarantine list ${file} cannot be read: it is not a JSON array`,
+    ]);
+    assert.deepEqual(out, []);
+    // Nothing was touched: the list is all the state directory holds, and it is as it was.
+    assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["quarantine.json"]);
+    assert.equal(readFileSync(file, "utf8"), '{"id":"todo-1"}');
+    assert.deepEqual(readdirSync(dir).sort(), [".nightshift", "nightshift.config.json"]);
+    assert.equal(store.load(), undefined);
+    assert.deepEqual(setups, []);
+    assert.deepEqual(commands, []);
+  }
+});
+
 /** Every file under a directory with its text, to show that a command wrote nothing. */
 function filesOf(dir: string): Record<string, string> {
   const paths = readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -1912,6 +2058,24 @@ function mainFailures(): FailureCase[] {
       code: usage,
     },
     {
+      name: "quarantine without a subcommand",
+      argv: ["quarantine"],
+      scenario: bare,
+      code: failure,
+    },
+    {
+      name: "quarantine remove of an item that is not listed",
+      argv: ["quarantine", "remove", "todo-1"],
+      scenario: bare,
+      code: failure,
+    },
+    {
+      name: "start with a quarantine list that cannot be read",
+      argv: ["start"],
+      files: { ".nightshift/quarantine.json": "not json" },
+      code: failure,
+    },
+    {
       name: "cleanup-branches without the GitHub token",
       argv: ["cleanup-branches"],
       scenario: { env: {} },
@@ -2118,6 +2282,7 @@ test("every command of the table states its usage once: a summary, a synopsis, i
     ["dashboard", DASHBOARD_USAGE],
     ["timeline", TIMELINE_USAGE],
     ["memory", MEMORY_USAGE],
+    ["quarantine", QUARANTINE_USAGE],
     ["completion", COMPLETION_USAGE],
   ] as const) {
     assert.ok(usageOf(name).startsWith(`${own}\n\n`), name);
