@@ -1,4 +1,5 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import type { BranchRemover } from "./branches.ts";
 import { shiftBudget } from "./budget.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { DEFAULT_LIMITS } from "./config.ts";
@@ -180,6 +181,12 @@ export interface SupervisorOptions {
    * changes nothing for the item or the run.
    */
   readonly issueComment?: GivenUpCommenter;
+  /**
+   * Deletes the remote branch of an item that was merged or given up for a human, the last thing
+   * done for it (`deleteItemBranch`). Without it the branch stays, and one that fails changes
+   * nothing for the item or the run.
+   */
+  readonly deleteBranch?: BranchRemover;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
   readonly sleep?: StoppableSleep;
@@ -507,7 +514,22 @@ export class Supervisor {
     this.#items += 1;
     this.#failures = ended.outcome === "failed" ? this.#failures + 1 : 0;
     if (ended.outcome === "needs-human") await this.#givenUp(item, ended);
+    await this.#deleteBranch(item, ended);
     if (this.#failures >= FAILURE_STREAK && this.#open()) await this.#idle();
+  }
+
+  /**
+   * Has the remote branch of an item deleted once the item is merged or given up for a human,
+   * after the ledger entry, the run log and the comments: both outcomes come through here. The
+   * branch of a failed item stays. Like a message, the delete is ignored when it throws.
+   */
+  async #deleteBranch(item: BacklogItem, ended: Ended): Promise<void> {
+    if (ended.outcome === "failed") return;
+    try {
+      await this.#options.deleteBranch?.(item);
+    } catch {
+      // The remover logs what it could not delete; the work goes on either way.
+    }
   }
 
   /**

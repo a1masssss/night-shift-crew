@@ -1,4 +1,5 @@
 import { join, relative, resolve } from "node:path";
+import { cleanupBranches, cleanupFailed, cleanupLines } from "./branches.ts";
 import { CheckpointStore } from "./checkpoint.ts";
 import { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG, splitConfigFlag } from "./cli-flags.ts";
 import {
@@ -44,7 +45,9 @@ import { dryRun } from "./dryrun.ts";
 import { type Env, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
 import { EXIT_CODES, type ExitCode, exitCodeFor } from "./exit-codes.ts";
 import { githubRemote } from "./gatekeeper.ts";
+import { GitHubClient } from "./github.ts";
 import { runHistory } from "./history.ts";
+import type { Fetch } from "./http.ts";
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
 import { OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
@@ -125,6 +128,8 @@ export interface CliContext {
   readonly isAlive?: ProcessCheck;
   /** Posts the notifications of a run to the webhook. @default the global `fetch` */
   readonly notifyFetch?: NotifyFetch;
+  /** Sends the requests of `cleanup-branches`. @default the global `fetch` with a time limit */
+  readonly fetch?: Fetch;
   readonly sleep?: StoppableSleep;
   readonly timers?: IntervalTimers;
 }
@@ -291,6 +296,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       report: async () => relative(ctx.cwd, await crew.reporter.write(opened.state)),
       notifier: shiftNotifier(ctx, shift, crew.ledger, write),
       issueComment: crew.issueComment,
+      deleteBranch: crew.deleteBranch,
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),
@@ -569,6 +575,28 @@ function memory(ctx: CliContext, args: readonly string[]): Promise<ExitCode> {
 }
 
 /**
+ * `cleanup-branches`: deletes the remote `night/` branches of the target repository that have a
+ * pull request and none that is open, and prints one line per branch with what became of it.
+ * With `--dry-run` it only reads, and prints what it would delete. It needs `GITHUB_TOKEN` alone
+ * and no running supervisor, and fails when a delete failed.
+ */
+async function cleanupRemoteBranches(
+  ctx: CommandContext,
+  flags: readonly string[],
+): Promise<ExitCode> {
+  const config = loadConfig(ctx.configPath);
+  const { githubToken } = pickEnv(ctx.env, ["githubToken"]);
+  const github = new GitHubClient({
+    repo: config.target.repo,
+    token: githubToken,
+    ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
+  });
+  const cleaned = await cleanupBranches(github, { dryRun: flags.includes(DRY_RUN_FLAG) });
+  for (const line of cleanupLines(cleaned)) ctx.out(line);
+  return cleanupFailed(cleaned) ? EXIT_CODES.FAILURE : EXIT_CODES.OK;
+}
+
+/**
  * `completion bash|zsh`: prints the completion script of a shell, written from the command table
  * `main` parses with. It reads nothing: no configuration, no credential, no file. Anything but
  * one known shell is the usage on standard error and `USAGE`.
@@ -760,6 +788,21 @@ const COMMANDS = new Map<string, Command>([
         },
       ],
       example: `memory prune ${OLDER_THAN_FLAG} 90 ${DRY_RUN_FLAG}`,
+    }),
+  ],
+  [
+    "cleanup-branches",
+    command({
+      run: cleanupRemoteBranches,
+      summary: "delete the remote night/ branches whose pull requests are all closed",
+      synopsis: [`cleanup-branches [${DRY_RUN_FLAG}]`],
+      options: [
+        {
+          name: DRY_RUN_FLAG,
+          description: "print the branches it would delete, and delete none",
+        },
+      ],
+      example: `cleanup-branches ${DRY_RUN_FLAG}`,
     }),
   ],
   [

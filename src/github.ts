@@ -5,6 +5,7 @@ import {
   type Fetch,
   HttpError,
   JsonApi,
+  type Query,
   type Sleep,
 } from "./http.ts";
 import type { BacklogItem } from "./item.ts";
@@ -128,8 +129,13 @@ export function githubHeaders(token: string): Record<string, string> {
 
 const PAGE = { per_page: 100 };
 
-/** The pages of comments read at most: a server that never sends a short page ends there. */
-const COMMENT_PAGES = 30;
+/** The pages of a list read at most: a server that never sends a short page ends there. */
+const LIST_PAGES = 30;
+
+/** A branch name as the path of its reference: each part encoded, the slashes between them kept. */
+function branchPath(branch: string): string {
+  return branch.split("/").map(encodeURIComponent).join("/");
+}
 
 /** The label of what the crew works on: the issues handed to it and the pull requests it opens. */
 export const NIGHT_SHIFT_LABEL = "night-shift";
@@ -258,6 +264,44 @@ export class GitHubClient {
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.sleep ? { sleep: options.sleep } : {}),
     });
+  }
+
+  /**
+   * Every row of a list, read 100 a page until a page is not full, `LIST_PAGES` pages at most.
+   * What is not an object is left out.
+   */
+  async #pages(path: string, query: Query = {}): Promise<Record<string, unknown>[]> {
+    const found: Record<string, unknown>[] = [];
+    for (let page = 1; page <= LIST_PAGES; page += 1) {
+      const rows = asRecords(await this.#api.get(path, { ...query, ...PAGE, page }));
+      found.push(...rows);
+      if (rows.length < PAGE.per_page) break;
+    }
+    return found;
+  }
+
+  /** The names of the repository's branches that start with `prefix`, read page by page. */
+  async branches(prefix: string): Promise<string[]> {
+    const rows = await this.#pages(`${this.#repo}/branches`);
+    return rows.map((row) => asString(row.name)).filter((name) => name.startsWith(prefix));
+  }
+
+  /**
+   * Every pull request from a branch of the repository itself, open, closed or merged, read page
+   * by page. One whose head is another branch is left out, whatever the filter of the list let in.
+   */
+  async pullRequests(branch: string): Promise<PullRequest[]> {
+    const query = { head: `${this.#owner}:${branch}`, state: "all" };
+    const rows = await this.#pages(`${this.#repo}/pulls`, query);
+    return rows.map(pullRequestOf).filter((pr) => pr.branch === branch);
+  }
+
+  /**
+   * Deletes a branch of the repository, with one request. A branch GitHub does not delete, the
+   * one that is not there included, is an `HttpError` with the status of its answer.
+   */
+  async deleteBranch(branch: string): Promise<void> {
+    await this.#api.send("DELETE", `${this.#repo}/git/refs/heads/${branchPath(branch)}`);
   }
 
   /**
@@ -435,14 +479,8 @@ export class GitHubClient {
    * them by ascending id, so the oldest comes first.
    */
   async listComments(number: number): Promise<IssueComment[]> {
-    const path = `${this.#repo}/issues/${number}/comments`;
-    const found: IssueComment[] = [];
-    for (let page = 1; page <= COMMENT_PAGES; page += 1) {
-      const rows = asRecords(await this.#api.get(path, { ...PAGE, page }));
-      found.push(...rows.filter((row) => typeof row.id === "number").map(commentOf));
-      if (rows.length < PAGE.per_page) break;
-    }
-    return found;
+    const rows = await this.#pages(`${this.#repo}/issues/${number}/comments`);
+    return rows.filter((row) => typeof row.id === "number").map(commentOf);
   }
 
   /** Replaces the text of a comment, which keeps its id. */

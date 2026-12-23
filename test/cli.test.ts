@@ -106,6 +106,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
   const setups: CrewSetup[] = [];
   const baselines: string[] = [];
   const reported: RunState[] = [];
+  const deleted: string[] = [];
   const signals = new EventEmitter();
   let disposed = 0;
 
@@ -138,6 +139,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
         },
       },
       issueComment: async () => {},
+      deleteBranch: async (item) => void deleted.push(item.id),
       dispose: () => {
         disposed += 1;
       },
@@ -177,6 +179,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
     setups,
     baselines,
     reported,
+    deleted,
     signals,
     store,
     events,
@@ -226,6 +229,8 @@ test("start works until the end time, closes the run and pushes its report and i
   assert.equal(setups[0]?.reportsDir, join(dir, "reports"));
   assert.equal(setups[0]?.settings.reportIssue, false);
   assert.equal(fixture.disposed(), 1);
+  // The remote branch of the merged item was handed to the crew to delete.
+  assert.deepEqual(fixture.deleted, ["todo-1"]);
   // The crew works on its own repository here: the log goes to it with the token.
   const file = join("runs", `${run.runId}.jsonl`);
   assert.deepEqual(commands.slice(-2), [
@@ -1665,6 +1670,126 @@ test("dashboard on a port that cannot be listened on fails with the reason", asy
   assert.equal(signals.listenerCount("SIGTERM"), 0);
 });
 
+/** The target repository of `cleanup-branches`: three branches of the crew, and what a delete answers. */
+function remoteBranches(deletes: Record<string, { status: number; text?: string }> = {}) {
+  const api = "https://api.github.com/repos/acme/app";
+  const pull = (number: number, branch: string, state: string) => ({
+    number,
+    html_url: "",
+    state,
+    head: { ref: branch, sha: "sha" },
+  });
+  const { fetch, requests } = fakeFetch({
+    [`GET ${api}/branches?`]: {
+      json: [{ name: "night/open" }, { name: "main" }, { name: "night/done" }, { name: "night/b" }],
+    },
+    "night%2Fopen&": { json: [pull(4, "night/open", "open")] },
+    "night%2Fdone&": { json: [pull(5, "night/done", "closed")] },
+    "night%2Fb&": { json: [pull(6, "night/b", "closed")] },
+    [`DELETE ${api}/git/refs/heads/night/done`]: deletes.done ?? { status: 204 },
+    [`DELETE ${api}/git/refs/heads/night/b`]: deletes.b ?? { status: 204 },
+  });
+  const sent = (method: string) =>
+    requests
+      .filter((request) => request.method === method)
+      .map((request) => request.url.slice(api.length));
+  return { fetch, requests, sent };
+}
+
+test("cleanup-branches deletes the night/ branches whose pull requests are all closed, with the GitHub token alone", async (t) => {
+  const remote = remoteBranches({ b: { status: 422, text: "Reference does not exist" } });
+  const { context, out, err, setups, dir } = setup(t, {
+    env: { GITHUB_TOKEN: "github-credential" },
+    context: { fetch: remote.fetch },
+  });
+
+  assert.equal(await main(["cleanup-branches"], context), EXIT_CODES.OK);
+
+  // One line per branch, in the order of the names.
+  assert.deepEqual(out, [
+    "night/b: already gone",
+    "night/done: deleted",
+    "night/open: kept (open pull request #4)",
+  ]);
+  assert.deepEqual(err, []);
+  assert.deepEqual(remote.sent("DELETE"), [
+    "/git/refs/heads/night/b",
+    "/git/refs/heads/night/done",
+  ]);
+  assert.ok(
+    remote.requests.every(
+      (request) => request.headers.Authorization === "Bearer github-credential",
+    ),
+  );
+  // No crew is hired, and nothing is written to the checkout.
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
+});
+
+test("cleanup-branches --dry-run only reads, and prints what it would delete", async (t) => {
+  const remote = remoteBranches();
+  const { context, out, err } = setup(t, { context: { fetch: remote.fetch } });
+
+  assert.equal(await main(["cleanup-branches", DRY_RUN_FLAG], context), EXIT_CODES.OK);
+
+  assert.deepEqual(out, [
+    "night/b: would delete",
+    "night/done: would delete",
+    "night/open: kept (open pull request #4)",
+  ]);
+  assert.deepEqual(err, []);
+  assert.equal(remote.requests.length, 4);
+  assert.deepEqual(remote.sent("DELETE"), []);
+  assert.ok(remote.requests.every((request) => request.method === "GET"));
+  assert.match(usageOf("cleanup-branches"), /^Usage: .* cleanup-branches \[--dry-run\]$/m);
+});
+
+test("cleanup-branches exits with 1 when a delete failed, and when the branches cannot be read", async (t) => {
+  const remote = remoteBranches({ done: { status: 403, text: "Resource not accessible" } });
+  const failing = setup(t, { context: { fetch: remote.fetch } });
+
+  assert.equal(await main(["cleanup-branches"], failing.context), EXIT_CODES.FAILURE);
+
+  // The delete after the one that failed is still sent, and every branch has its line.
+  assert.deepEqual(failing.out, [
+    "night/b: deleted",
+    "night/done: failed (GitHub DELETE /repos/acme/app/git/refs/heads/night/done failed: 403 Resource not accessible)",
+    "night/open: kept (open pull request #4)",
+  ]);
+  assert.deepEqual(failing.err, []);
+  assert.equal(remote.sent("DELETE").length, 2);
+
+  const refused = fakeFetch({
+    "/branches?": { status: 401, json: { message: "Bad credentials" } },
+  });
+  const unread = setup(t, { context: { fetch: refused.fetch } });
+
+  assert.equal(await main(["cleanup-branches"], unread.context), EXIT_CODES.FAILURE);
+
+  assert.deepEqual(unread.out, []);
+  assert.deepEqual(unread.err, [
+    "nightshift cleanup-branches failed: GitHub GET /repos/acme/app/branches failed: 401 Bad credentials",
+  ]);
+  assert.equal(refused.requests.length, 1);
+});
+
+test("cleanup-branches and its --dry-run are in the usage and in both completion scripts, from the command table", () => {
+  const command = COMMAND_TABLE.commands.get("cleanup-branches");
+
+  assert.deepEqual(command?.flags, [DRY_RUN_FLAG]);
+  assert.ok(
+    USAGE.split("\n").some(
+      (line) => line.startsWith("  cleanup-branches ") && line.endsWith(String(command?.summary)),
+    ),
+  );
+  assert.ok(usageOf("cleanup-branches").includes("  --dry-run  "));
+  for (const shell of ["bash", "zsh"] as const) {
+    const script = completionScript(shell, COMMAND_TABLE);
+    assert.ok(script.includes("      cleanup-branches) flags='--dry-run --config' ;;"), shell);
+    assert.match(script, /candidates='[^']*\bcleanup-branches\b[^']*'/, shell);
+  }
+});
+
 test("completion prints the script of a shell and nothing else, without a configuration or a credential", async (t) => {
   const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
 
@@ -1783,6 +1908,17 @@ function mainFailures(): FailureCase[] {
       name: "memory prune without --older-than",
       argv: ["memory", "prune"],
       scenario: bare,
+      code: usage,
+    },
+    {
+      name: "cleanup-branches without the GitHub token",
+      argv: ["cleanup-branches"],
+      scenario: { env: {} },
+      code: config,
+    },
+    {
+      name: "cleanup-branches with an argument",
+      argv: ["cleanup-branches", "night/todo-1"],
       code: usage,
     },
     { name: "completion without a shell", argv: ["completion"], scenario: bare, code: usage },
