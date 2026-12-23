@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { RequestListener, ServerFactory } from "../src/dashboard.ts";
 import type { Fetch } from "../src/http.ts";
+import { CrewMemory, LESSON_TAG } from "../src/memory.ts";
+import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import type { IntervalTimers } from "../src/runlog.ts";
 
 /** A fresh directory that is deleted when the test ends. */
@@ -22,6 +24,39 @@ export function fakeClock(start = "2026-12-22T20:00:00.000Z", stepMs = 1000): ()
     next += stepMs;
     return now;
   };
+}
+
+/** A lesson a test puts in a memory, and the time the store is to date it. */
+export interface LessonSeed {
+  /** ISO 8601: what the store reads on its clock when it writes the lesson. */
+  readonly at: string;
+  readonly content: string;
+  /** The tags beside `lesson`. @default none */
+  readonly tags?: readonly string[];
+}
+
+/**
+ * The Planner's memory in a directory, with one lesson written at each of the given times, in the
+ * order given. The store dates a record on `Date`, which is faked while the lessons are written.
+ */
+export async function memoryWith(
+  t: TestContext,
+  dir: string,
+  seeds: readonly LessonSeed[],
+): Promise<CrewMemory> {
+  const memory = new CrewMemory({ dir, agentId: PLANNER_AGENT_ID });
+  t.mock.timers.enable({ apis: ["Date"] });
+  for (const [index, seed] of seeds.entries()) {
+    t.mock.timers.setTime(Date.parse(seed.at));
+    await memory.remember({
+      key: `seed-${index}`,
+      content: seed.content,
+      tags: [LESSON_TAG, ...(seed.tags ?? [])],
+      importance: 0.5,
+    });
+  }
+  t.mock.timers.reset();
+  return memory;
 }
 
 /** Interval timers that fire only when the test calls `tick`. */
