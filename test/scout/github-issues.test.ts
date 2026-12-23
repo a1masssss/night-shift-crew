@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEEDS_HUMAN_LABEL } from "../../src/gatekeeper.ts";
-import { githubIssueNumber, type Issue } from "../../src/github.ts";
+import { githubIssueNumber, type Issue, NIGHT_SHIFT_LABEL } from "../../src/github.ts";
 import { isBacklogItem } from "../../src/item.ts";
 import {
   githubIssueItem,
   githubIssuesSource,
   isNeedsHuman,
-  NIGHT_SHIFT_LABEL,
 } from "../../src/scout/github-issues.ts";
 
 const ISSUE: Issue = {
