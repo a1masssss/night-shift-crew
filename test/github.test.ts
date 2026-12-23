@@ -583,6 +583,39 @@ test("an issue is opened with its labels, and its text can be replaced", async (
   );
 });
 
+test("the state of an issue is read, and an issue is closed by its number", async () => {
+  const { github, requests } = client({
+    "GET ": [
+      { json: { number: 42, state: "open" } },
+      { json: { number: 42, state: "closed" } },
+      {},
+    ],
+    "PATCH ": { json: { number: 42, state: "closed" } },
+  });
+
+  assert.equal(await github.issueState(42), "open");
+  await github.closeIssue(42);
+  assert.equal(await github.issueState(42), "closed");
+  // An answer that does not say the issue is open is no reason to close it.
+  assert.equal(await github.issueState(42), "closed");
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [
+      ["GET", `${REPO}/issues/42`, undefined],
+      ["PATCH", `${REPO}/issues/42`, { state: "closed" }],
+      ["GET", `${REPO}/issues/42`, undefined],
+      ["GET", `${REPO}/issues/42`, undefined],
+    ],
+  );
+});
+
+test("an issue GitHub does not hand over or close is an error", async () => {
+  const { github } = client({ "/issues/42": { status: 403, json: { message: "Forbidden" } } });
+
+  await assert.rejects(github.issueState(42), /403/);
+  await assert.rejects(github.closeIssue(42), /403/);
+});
+
 test("an item made from a GitHub issue knows its issue number", () => {
   const item = { source: GITHUB_ISSUES_SOURCE, title: "t", detail: "", priority: 1 };
 

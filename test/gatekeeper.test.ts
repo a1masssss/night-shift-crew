@@ -18,6 +18,7 @@ import {
 import {
   type Check,
   githubIssueItemId,
+  type IssueState,
   type MergeOutcome,
   type NewPullRequest,
   type PullRequest,
@@ -89,6 +90,10 @@ interface Scenario {
   readonly commentsDown?: boolean;
   /** What labelling a pull request fails with. */
   readonly labelError?: Error;
+  /** The state of the issue an item came from. @default "open" */
+  readonly issue?: IssueState;
+  /** The issue cannot be read. */
+  readonly issueDown?: boolean;
   /** The Gatekeeper has no run log to write to. */
   readonly silent?: boolean;
   readonly reviewer?: Reviewer;
@@ -113,6 +118,7 @@ function setup(scenario: Scenario = {}) {
   const labelled: { number: number; labels: readonly string[] }[] = [];
   // The id of a comment is its place in the list, counted from 1.
   const comments = [...(scenario.comments ?? [])];
+  const issue = { state: scenario.issue ?? "open" };
   const logged: { event: RunEvent; fields: RunLogFields }[] = [];
   const pushes: { args: readonly string[]; options: CommandOptions }[] = [];
   const sleeps: number[] = [];
@@ -159,6 +165,15 @@ function setup(scenario: Scenario = {}) {
     closePullRequest: async (number) => {
       calls.push(`close ${number}`);
       change(number, { state: "closed" });
+    },
+    issueState: async (number) => {
+      calls.push(`issue ${number}`);
+      if (scenario.issueDown) throw new HttpError(`GitHub GET /issues/${number}`, 503, "");
+      return issue.state;
+    },
+    closeIssue: async (number) => {
+      calls.push(`close issue ${number}`);
+      issue.state = "closed";
     },
     addLabels: async (number, labels) => void calls.push(`label ${number} ${labels.join(",")}`),
     applyLabels: async (number, labels) => {
@@ -739,6 +754,74 @@ test("a merge GitHub refuses comes back with its reason", async () => {
     merged: false,
     reason: "GitHub did not merge the pull request",
   });
+});
+
+test("the merge of an item from a GitHub issue closes the issue with a link to the pull request", async () => {
+  const { gatekeeper, calls, comments, logged } = setup({ prs: [PR] });
+
+  assert.deepEqual(await gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+
+  assert.deepEqual(calls, [
+    `checks ${SHA}`,
+    `merge 7 ${SHA} squash`,
+    "issue 42",
+    "close issue 42",
+    "comment 42",
+  ]);
+  assert.deepEqual(comments, [
+    `The Night Shift crew merged pull request #7 for this issue and closed it: ${URL}`,
+  ]);
+
+  // The step runs again after a restart: the pull request is merged and the issue closed.
+  assert.deepEqual(await gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+
+  assert.deepEqual(calls.slice(5), ["issue 42"]);
+  assert.equal(comments.length, 1);
+  assert.deepEqual(logged, []);
+});
+
+test("a pull request merged before a restart still has its open issue closed", async () => {
+  const merged = { ...PR, state: "closed", merged: true } as const;
+  const open = setup({ prs: [merged] });
+  const closed = setup({ prs: [merged], issue: "closed" });
+
+  assert.deepEqual(await open.gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+  assert.deepEqual(await closed.gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+
+  assert.deepEqual(open.calls, ["issue 42", "close issue 42", "comment 42"]);
+  // GitHub closed it for the `Closes #42` of the pull request: nothing is said on it.
+  assert.deepEqual(closed.calls, ["issue 42"]);
+  assert.deepEqual(closed.comments, []);
+});
+
+test("an issue that cannot be closed is logged and the item stays merged", async () => {
+  const { gatekeeper, calls, logged } = setup({ prs: [PR], issueDown: true });
+  const mute = setup({ prs: [PR], issueDown: true, silent: true });
+
+  assert.deepEqual(await gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+  assert.deepEqual(await mute.gatekeeper.merge({ item: ISSUE_ITEM, pr: REF }), { merged: true });
+
+  assert.deepEqual(calls, [`checks ${SHA}`, `merge 7 ${SHA} squash`, "issue 42"]);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0]?.event, "pr.summary.failed");
+  assert.equal(logged[0]?.fields.item, "github-issue-42");
+  assert.equal(logged[0]?.fields.role, "gatekeeper");
+  assert.equal(logged[0]?.fields.detail?.pr, 7);
+  assert.match(
+    String(logged[0]?.fields.detail?.error),
+    /^Closing issue #42 after the merge failed: .*GitHub GET \/issues\/42/,
+  );
+});
+
+test("a pull request that did not merge leaves the issue of its item alone", async () => {
+  const closed = setup({ prs: [{ ...PR, state: "closed" }] });
+  const red = setup({ prs: [PR], analyses: [analysis("ERROR")] });
+  const refused = setup({ prs: [PR], merge: { merged: false, message: "405 Not mergeable" } });
+
+  for (const { gatekeeper, calls } of [closed, red, refused]) {
+    assert.equal((await gatekeeper.merge({ item: ISSUE_ITEM, pr: REF })).merged, false);
+    assert.ok(!calls.some((call) => call.includes("issue")));
+  }
 });
 
 test("giving up labels the pull request, says why once and closes it", async () => {
