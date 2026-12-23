@@ -308,6 +308,7 @@ It is the proof of an unattended run: a `heartbeat` every 60 seconds shows the p
 - Per merged item: title, pull request, what changed, the gate result.
 - Needs a human, and failed: each item with the reason and the last error.
 - Quality trend: open SonarQube issues and coverage at the start and at the end of the shift.
+- Step durations: the median and the p95 duration of each step of the shift, without the time the process was down, with `slow` beside a step whose p95 is more than three times its median.
 - What the crew would do next.
 
 Every number, link and list in the report comes from the ledger, the run log and SonarQube. The Reporter agent writes only the short account of the night and the "what next" section, from those same facts; when the model cannot be reached the report is written without its words. With `REPORT_ISSUE=1` the report is also posted as an issue labelled `night-shift-report`, one per run.

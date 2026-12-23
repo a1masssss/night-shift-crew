@@ -176,6 +176,7 @@ test("the facts are the items of this run, its restarts and the quality at both 
     failed: [CRASHED],
     needsHuman: [STUCK],
     quality: { start: { issues: 12, coverage: 81.44 }, end: { issues: 9, coverage: 83 } },
+    stepDurations: [],
     pending: pending(2),
     pendingTotal: 2,
   });
@@ -283,6 +284,10 @@ A quiet night.
 | Open SonarQube issues | 12 | 9 |
 | Coverage | 81.4% | 83% |
 
+## Step durations
+
+No step finished.
+
 ## What the crew would do next
 
 Start with \`todo-1\`.
@@ -370,6 +375,65 @@ test("a run that was never restarted has no restarts section", () => {
   assert.deepEqual(facts.restartTimeline, []);
   assert.match(report, /\n- Restarts survived: 0\n- Human input requested: 0\n\n## Merged\n/);
   assert.doesNotMatch(report, /## Restarts/);
+});
+
+test("the report has a table of the step durations, with the slow steps marked", () => {
+  const step = (minutes: number, event: RunEvent, name: string): RunLogEntry => ({
+    ...itemEvent(minutes, event, "sonar-1"),
+    detail: { step: name },
+  });
+  const run = (start: number, minutes: number, name: string): RunLogEntry[] => [
+    step(start, "step.started", name),
+    step(start + minutes, "step.finished", name),
+  ];
+  const entries = [
+    logged(0, "run.started"),
+    ...run(1, 2, "plan"),
+    ...run(3, 1, "verify"),
+    ...run(4, 1, "verify"),
+    // More than three times the median of one minute.
+    ...run(5, 3.5, "verify"),
+    step(10, "step.started", "gate"),
+    logged(12, "heartbeat"),
+    // Killed in the middle of the gate, started again half an hour later: not time of the step.
+    logged(42, "run.resumed"),
+    step(45, "step.finished", "gate"),
+    // Started and never finished: no row.
+    step(46, "step.started", "merge"),
+  ];
+  const facts = collectFacts({ ...INPUT, entries });
+  const report = renderReport(facts);
+
+  assert.deepEqual(facts.stepDurations, [
+    { step: "plan", runs: 1, medianMs: 2 * MINUTE, p95Ms: 2 * MINUTE, slow: false },
+    { step: "verify", runs: 3, medianMs: MINUTE, p95Ms: 3.5 * MINUTE, slow: true },
+    { step: "gate", runs: 1, medianMs: 5 * MINUTE, p95Ms: 5 * MINUTE, slow: false },
+  ]);
+  assert.ok(
+    report.includes(`| Coverage | n/a | 83% |
+
+## Step durations
+
+| Step | Runs | Median | p95 | Slow |
+| --- | --- | --- | --- | --- |
+| plan | 1 | 2m 00s | 2m 00s |  |
+| verify | 3 | 1m 00s | 3m 30s | slow |
+| gate | 1 | 5m 00s | 5m 00s |  |
+
+## What the crew would do next
+`),
+    report,
+  );
+  // The table is a fact like the others: the Reporter agent is given it to read.
+  assert.ok(renderFacts(facts).endsWith("| gate | 1 | 5m 00s | 5m 00s |  |"));
+});
+
+test("a shift without a finished step says so in place of the table", () => {
+  const entries = [logged(0, "run.started"), itemEvent(1, "item.started", "sonar-1")];
+  const facts = collectFacts({ ...INPUT, entries });
+
+  assert.deepEqual(facts.stepDurations, []);
+  assert.ok(renderFacts(facts).endsWith("\n\n## Step durations\n\nNo step finished."));
 });
 
 test("each item states what Tirion used for it, and the headline their sum", () => {
