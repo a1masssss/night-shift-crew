@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
 import { type BranchRemover, deleteItemBranch } from "./branches.ts";
+import { checkChangedCoverage } from "./changed-coverage.ts";
 import { CheckpointStore } from "./checkpoint.ts";
 import { type EnvSettings, type NightshiftConfig, type Secrets, STATE_DIR } from "./config.ts";
 import { recordConventions } from "./conventions.ts";
@@ -281,6 +282,8 @@ export function createCrew(setup: CrewSetup): Crew {
     ledger,
     reviseRounds: config.limits.reviseRounds,
     rebase: mainRebase(setup, run),
+    changedCoverage: (worktree) =>
+      checkChangedCoverage({ worktree, run, limit: config.limits.changedLinesCoverage }),
     budget: { itemMinutes: config.limits.itemMinutes, readLog: setup.readLog ?? (() => []) },
     findings: {
       maxChars: config.limits.findingsMaxChars,

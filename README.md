@@ -205,6 +205,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.shiftTirionRuns` | 200 | Tirion runs of a whole shift, retries and revise rounds included. They are counted in the run log (`tirion.started`), so a restart does not reset the count. Once it reaches the limit no new item starts: the item in flight finishes, `budget.exhausted` is logged once and the run ends with the morning report. |
 | `limits.gateTimeoutMinutes` | 30 | How long the gate step waits for a verdict. |
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
+| `limits.changedLinesCoverage` | 80 | Percent of the lines a pull request changes that its tests must run, the second condition of the gate after the SonarQube quality gate and the GitHub checks. It is measured from `coverage/lcov.info` in the item's worktree and `git diff --unified=0 origin/main...HEAD`, on the changed lines the report instruments. A miss is a revise round whose findings name the uncovered lines of each file. Any number from 0 to 100; `0` turns the condition off. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. It doubles after each further empty scan, up to `limits.idleSleepMaxSeconds`, and is back at this value once a scan finds an item. |
 | `limits.idleSleepMaxSeconds` | 1800 | The most the sleep before a rescan grows to while the backlog stays empty. A value below `limits.idleSleepSeconds` leaves the sleep flat at `limits.idleSleepSeconds`. |

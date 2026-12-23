@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { ChangedCoverageCheck } from "../src/changed-coverage.ts";
 import { type MergedChange, recordConventions } from "../src/conventions.ts";
 import { itemToJson } from "../src/item.ts";
 import type { Lesson } from "../src/memory.ts";
@@ -20,7 +21,7 @@ import {
   TIME_BUDGET_REASON,
   verifyStep,
 } from "../src/steps.ts";
-import { ITEM, logWorked, taskFixture } from "./fakes.ts";
+import { ITEM, logWorked, taskFixture, type WorldScript } from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
 
 const item = itemToJson(ITEM);
@@ -627,6 +628,115 @@ test("code and gate do not start for an item whose time is up", async (t) => {
     error: "time budget exceeded",
   });
   assert.equal(runLog.entries().filter((entry) => entry.event.startsWith("gate.")).length, 1);
+});
+
+const COVERAGE_MET: ChangedCoverageCheck = {
+  passed: true,
+  summary: "changed-lines coverage 100% meets the required 80%",
+  findings: "",
+};
+
+const COVERAGE_MISSED: ChangedCoverageCheck = {
+  passed: false,
+  summary: "changed-lines coverage 50% is below the required 80%",
+  findings:
+    "Changed-lines coverage is 50%, below the required 80%.\n- src/list.ts: uncovered changed lines 12-14, 20",
+};
+
+/** The gate step as the workflow asks it, after the Coder's run in the item's worktree. */
+const AT_GATE = { item, code: { ok: true, worktree: "/worktrees/todo-1" }, pr: PR };
+
+/** A fixture whose gate has the changed-lines condition, answered with `check` every time. */
+function conditioned(t: TestContext, check: ChangedCoverageCheck, script: WorldScript = {}) {
+  const { runLog, options } = taskFixture(tempDir(t), { script });
+  const asked: string[] = [];
+  const changedCoverage = async (worktree: string) => {
+    asked.push(worktree);
+    return check;
+  };
+  /** The `gate.passed` and `gate.failed` of the run log, each with its detail. */
+  const gateEvents = () =>
+    runLog
+      .entries()
+      .filter((entry) => entry.event.startsWith("gate."))
+      .map((entry) => [entry.event, entry.detail]);
+  return { deps: { ...options.deps, changedCoverage }, plain: options.deps, asked, gateEvents };
+}
+
+test("a green gate whose changed lines are covered passes as it does without the condition", async (t) => {
+  const { deps, plain, asked, gateEvents } = conditioned(t, COVERAGE_MET);
+
+  const gate = await gateStep(deps, AT_GATE);
+
+  assert.deepEqual(gate, { green: true, summary: "Quality gate passed", findings: "" });
+  // The condition was asked of the worktree of the Coder's run.
+  assert.deepEqual(asked, ["/worktrees/todo-1"]);
+  assert.deepEqual(gateEvents(), [["gate.passed", { pr: 1, summary: "Quality gate passed" }]]);
+  assert.deepEqual(await gateStep(plain, AT_GATE), gate);
+  assert.deepEqual(asked, ["/worktrees/todo-1"]);
+});
+
+test("a green gate whose changed lines are not covered is a revise round with those lines", async (t) => {
+  const { deps, gateEvents } = conditioned(t, COVERAGE_MISSED);
+  const summary = "Quality gate passed; changed-lines coverage 50% is below the required 80%";
+
+  const gate = await gateStep(deps, AT_GATE);
+  const revised = await reviseStep(deps, { ...AT_GATE, verify: { passed: true }, gate });
+
+  assert.deepEqual(gate, { green: false, summary, findings: COVERAGE_MISSED.findings });
+  assert.deepEqual(gateEvents(), [["gate.failed", { pr: 1, summary }]]);
+  assert.deepEqual(revised, {
+    round: 1,
+    exhausted: false,
+    cause: "gate",
+    feedback: COVERAGE_MISSED.findings,
+  });
+  assert.match(
+    coderPrompt(ITEM, "b", revised),
+    /did not pass the quality gate\. Findings:\nChanged-lines coverage is 50%, below the required 80%\.\n- src\/list\.ts: uncovered changed lines 12-14, 20\n/,
+  );
+});
+
+test("a red gate and uncovered changed lines are one report, the gate's findings first", async (t) => {
+  const { deps } = conditioned(t, COVERAGE_MISSED, { gate: [false] });
+
+  assert.deepEqual(await gateStep(deps, AT_GATE), {
+    green: false,
+    summary: "Quality gate failed; changed-lines coverage 50% is below the required 80%",
+    findings: `finding 1\n\n${COVERAGE_MISSED.findings}`,
+  });
+});
+
+test("a red gate whose changed lines are covered keeps its own findings alone", async (t) => {
+  const { deps, asked } = conditioned(t, COVERAGE_MET, { gate: [false] });
+
+  assert.deepEqual(await gateStep(deps, AT_GATE), {
+    green: false,
+    summary: "Quality gate failed",
+    findings: "finding 1",
+  });
+  assert.deepEqual(asked, ["/worktrees/todo-1"]);
+});
+
+test("long findings of the gate are cut on their own, and the uncovered lines stay whole", async (t) => {
+  const { deps } = conditioned(t, COVERAGE_MISSED);
+  const long = { green: false, summary: "Quality gate failed", findings: "S1481 ".repeat(1000) };
+  const gatekeeper = { ...deps.gatekeeper, gate: async () => long };
+
+  const gate = await gateStep({ ...deps, gatekeeper }, AT_GATE);
+
+  assert.equal(gate.findings, `…${long.findings.slice(-4000)}\n\n${COVERAGE_MISSED.findings}`);
+});
+
+test("the changed lines are not looked at for an item whose time is up", async (t) => {
+  const { options } = worked(t, 91);
+  const changedCoverage = async () => assert.fail("the gate did not start");
+
+  assert.deepEqual(await gateStep({ ...options.deps, changedCoverage }, AT_GATE), {
+    green: false,
+    summary: "time budget exceeded",
+    findings: "",
+  });
 });
 
 test("an item that ran out of time is recorded for a human and leaves no lesson", async (t) => {

@@ -88,6 +88,7 @@ test("a valid configuration is one line per setting in sorted key order, then th
   assert.equal(exitCode, EXIT_CODES.OK);
   assert.deepEqual(out, [
     "endTime = 07:00 (default)",
+    "limits.changedLinesCoverage = 80 (default)",
     "limits.findingsMaxChars = 12000 (default)",
     "limits.gatePollSeconds = 30 (default)",
     "limits.gateTimeoutMinutes = 30 (default)",

@@ -180,6 +180,58 @@ test("a red gate hands the findings to the coder and reuses the pull request", a
   );
 });
 
+test("changed lines no test runs send a green gate back to the coder, then the item merges", async (t) => {
+  const { world, ledger, runLog, options } = taskFixture(tempDir(t));
+  const findings =
+    "Changed-lines coverage is 50%, below the required 80%.\n- src/list.ts: uncovered changed lines 12-14, 20";
+  const missed = {
+    passed: false,
+    summary: "changed-lines coverage 50% is below the required 80%",
+    findings,
+  };
+  const met = {
+    passed: true,
+    summary: "changed-lines coverage 100% meets the required 80%",
+    findings: "",
+  };
+  const asked: string[] = [];
+  const changedCoverage = async (worktree: string) => {
+    asked.push(worktree);
+    return asked.length === 1 ? missed : met;
+  };
+
+  await runTask({ ...options, deps: { ...options.deps, changedCoverage } });
+
+  // The Gatekeeper said green both times: the first round is the condition's alone.
+  assert.deepEqual(world.started().slice(4), [
+    "gate",
+    "code",
+    "verify",
+    "open_pr",
+    "gate",
+    "merge",
+  ]);
+  // Each time it was asked of the worktree the Coder worked in.
+  assert.deepEqual(asked, ["/worktrees/todo-1", "/worktrees/todo-1"]);
+  assert.match(
+    String(world.startsOf("code")[1]?.prompt),
+    /quality gate\. Findings:\nChanged-lines coverage is 50%, below the required 80%\.\n- src\/list\.ts: uncovered changed lines 12-14, 20\n/,
+  );
+  assert.equal(ledger.get("todo-1")?.outcome, "merged");
+  assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+  assert.deepEqual(ledger.get("todo-1")?.detail, { gate: "Quality gate passed" });
+  assert.deepEqual(
+    runLog
+      .entries()
+      .filter((entry) => entry.event.startsWith("gate."))
+      .map((entry) => [entry.event, entry.detail?.summary]),
+    [
+      ["gate.failed", `Quality gate passed; ${missed.summary}`],
+      ["gate.passed", "Quality gate passed"],
+    ],
+  );
+});
+
 test("after 3 revise rounds the pull request is closed and the item left for a human", async (t) => {
   const { world, ledger, checkpoints, options } = taskFixture(tempDir(t), {
     script: { gate: [false, false, false, false] },

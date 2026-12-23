@@ -239,6 +239,28 @@ test("a parameter threshold that is not a positive whole number is rejected", ()
   }
 });
 
+test("the changed lines must be covered to 80 percent unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.changedLinesCoverage, 80);
+  assert.equal(parseConfig(minimal).limits.changedLinesCoverage, 80);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.changedLinesCoverage, 80);
+  // Any share is a limit, a fraction and both ends included.
+  for (const changedLinesCoverage of [0, 62.5, 100]) {
+    const custom = parseConfig({ ...minimal, limits: { changedLinesCoverage } });
+    assert.equal(custom.limits.changedLinesCoverage, changedLinesCoverage);
+    assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, changedLinesCoverage });
+  }
+});
+
+test("a changed-lines coverage that is not a number from 0 to 100 is rejected", () => {
+  for (const changedLinesCoverage of [-1, -0.01, 100.01, 101, "80", "most", null, true, [80]]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { changedLinesCoverage } }),
+      ["limits.changedLinesCoverage must be a number from 0 to 100"],
+      JSON.stringify(changedLinesCoverage),
+    );
+  }
+});
+
 test("the undocumented exports are a source, on unless the sources say otherwise", () => {
   const name = "undocumented-exports";
 

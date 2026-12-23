@@ -1,4 +1,5 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import { type ChangedCoverageCheck, withChangedCoverage } from "./changed-coverage.ts";
 import type { MergedChange } from "./conventions.ts";
 import { activeMinutes } from "./duration.ts";
 import { type FindingsCap, findingsForPrompt } from "./findings-cap.ts";
@@ -21,7 +22,10 @@ export interface OpenedPullRequest extends PullRequestRef {
 }
 
 export interface GateResult {
-  /** True when the SonarQube quality gate and the GitHub checks passed. */
+  /**
+   * True when the SonarQube quality gate and the GitHub checks passed and, in the result of the
+   * `gate` step, the changed lines are covered as far as `limits.changedLinesCoverage` asks.
+   */
   readonly green: boolean;
   /** One line for the ledger and the report. */
   readonly summary: string;
@@ -102,6 +106,12 @@ export interface TaskDeps {
    * as when the fetch fails. Without one a branch is pushed and merged as the Coder left it.
    */
   readonly rebase?: (worktree: string) => Promise<RebaseResult>;
+  /**
+   * The second condition of the gate, asked of the worktree of the Coder's last run once the
+   * Gatekeeper has its verdict (`checkChangedCoverage`): the tests must run the lines the branch
+   * changed as far as `limits.changedLinesCoverage` asks. Without one the verdict stands alone.
+   */
+  readonly changedCoverage?: (worktree: string) => Promise<ChangedCoverageCheck>;
   /** The time budget of an item. Without one, only the revise rounds limit an item. */
   readonly budget?: TimeBudget;
   /**
@@ -354,19 +364,39 @@ export async function openPrStep(deps: TaskDeps, input: JsonObject): Promise<Jso
   return { number: pr.number, url: pr.url, created: pr.created, opened: true };
 }
 
-/** `gate`: the SonarQube quality gate and the GitHub checks of the pull request. */
+/**
+ * The Gatekeeper's verdict with the changed-lines coverage of the Coder's worktree added to it
+ * (`deps.changedCoverage`). The condition is asked once the Gatekeeper has answered, whatever it
+ * said: a miss makes a green verdict red, and its findings follow those of a red one.
+ */
+async function withCoverage(
+  deps: TaskDeps,
+  input: JsonObject,
+  gate: GateResult,
+): Promise<GateResult> {
+  if (!deps.changedCoverage) return gate;
+  const check = await deps.changedCoverage(text(record(input.code)?.worktree));
+  return withChangedCoverage(gate, check);
+}
+
+/**
+ * `gate`: the SonarQube quality gate and the GitHub checks of the pull request, then the coverage
+ * of the lines the branch changed.
+ */
 export async function gateStep(deps: TaskDeps, input: JsonObject): Promise<JsonObject> {
   const item = itemFromJson(input.item);
   // Out of time: the gate is not waited for, and the item goes to `revise`, which gives it up.
   if (overBudget(deps, item.id)) return { green: false, summary: TIME_BUDGET_REASON, findings: "" };
   const pr = requirePullRequest(input.pr, "gate");
-  const result = await deps.gatekeeper.gate({ item, pr });
+  const verdict = await deps.gatekeeper.gate({ item, pr });
+  // The Gatekeeper's findings are clipped on their own, so the coverage findings cut none of them.
+  const result = await withCoverage(deps, input, { ...verdict, findings: clip(verdict.findings) });
   deps.log?.(result.green ? "gate.passed" : "gate.failed", {
     item: item.id,
     role: "gatekeeper",
     detail: { pr: pr.number, summary: result.summary },
   });
-  return { green: result.green, summary: result.summary, findings: clip(result.findings) };
+  return { green: result.green, summary: result.summary, findings: result.findings };
 }
 
 /** What a gate that is not green hands to the Coder: its findings, or else its one line. */

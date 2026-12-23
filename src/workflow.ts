@@ -114,7 +114,7 @@ export function defineTaskWorkflow(deps: TaskDeps, planner: OmegaAgent): OmegaWo
       step("code", codeStep, { brief: BRIEF, previous: CODE, feedback: REVISE }),
       step("verify", verifyStep, { code: CODE }),
       step("open_pr", openPrStep, { code: CODE, brief: BRIEF, previous: PR }),
-      step("gate", gateStep, { pr: PR }),
+      step("gate", gateStep, { code: CODE, pr: PR }),
       step("merge", mergeStep, { code: CODE, pr: PR }),
       step("revise", reviseStep, {
         code: CODE,
