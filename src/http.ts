@@ -1,3 +1,4 @@
+import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 import { isRecord } from "./jsonl.ts";
 
 /** The part of a `fetch` response the clients read. */
@@ -139,6 +140,11 @@ export interface JsonApiOptions {
 
 export const DEFAULT_HTTP_RETRIES = 2;
 export const DEFAULT_HTTP_BACKOFF_MS = 1000;
+/** The wait before a retry doubles for each later one, with no upper limit. */
+export const HTTP_BACKOFF: Omit<BackoffOptions, "base"> = {
+  factor: 2,
+  cap: Number.POSITIVE_INFINITY,
+};
 export const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
 
 function queryString(query: Query): string {
@@ -184,8 +190,9 @@ export class JsonApi {
 
   /** The wait before retry number `attempt`, counted from 0. */
   #retryDelayMs(error: unknown, attempt: number): number {
+    const base = this.#options.backoffMs ?? DEFAULT_HTTP_BACKOFF_MS;
     return retryDelayMs(error, {
-      backoffMs: (this.#options.backoffMs ?? DEFAULT_HTTP_BACKOFF_MS) * 2 ** attempt,
+      backoffMs: backoffDelay({ base, ...HTTP_BACKOFF }, attempt),
       maxRetryAfterMs: this.#options.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS,
       nowMs: this.#now().getTime(),
     });

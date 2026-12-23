@@ -1,3 +1,4 @@
+import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 import type { NightshiftConfig, Secrets } from "./config.ts";
 import {
   type GateReading,
@@ -58,6 +59,12 @@ export const GIVE_UP_MARKER = "<!-- night-shift: needs-human -->";
 const PUSH_TIMEOUT_MS = 5 * 60_000;
 const PUSH_ATTEMPTS = 3;
 const PUSH_RETRY_MS = 10_000;
+
+/** The gate is read at a fixed interval: the wait between two readings never grows. */
+export const GATE_POLL_BACKOFF: Omit<BackoffOptions, "base"> = {
+  factor: 1,
+  cap: Number.POSITIVE_INFINITY,
+};
 
 /** Issues and hotspots listed in the findings of a red gate. */
 const FINDINGS_LIMIT = 20;
@@ -262,7 +269,7 @@ export class CrewGatekeeper implements Gatekeeper {
     const { gateTimeoutMs, gatePollMs } = this.#options;
     const deadline = this.#now().getTime() + gateTimeoutMs;
     let last: GateReading | undefined;
-    for (;;) {
+    for (let attempt = 0; ; attempt += 1) {
       const { reading, failure } = await this.#poll(request.pr.number);
       const verdict = reading ? gateVerdict(reading) : "pending";
       if (reading && verdict === "green") {
@@ -271,7 +278,7 @@ export class CrewGatekeeper implements Gatekeeper {
       if (reading && verdict === "red") return this.#red(request.item, request.pr, reading);
       last = reading ?? last;
       if (this.#now().getTime() + gatePollMs > deadline) return this.#timedOut(last, failure);
-      await this.#sleep(gatePollMs);
+      await this.#sleep(backoffDelay({ base: gatePollMs, ...GATE_POLL_BACKOFF }, attempt));
     }
   }
 
