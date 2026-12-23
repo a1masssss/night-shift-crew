@@ -103,6 +103,15 @@ test("a field an event may leave out is not asked for", () => {
     sample("item.finished", { detail: { outcome: "merged" } }),
     // A line of a log written before a step had a duration.
     sample("step.finished", { detail: { step: "code", status: "succeeded" } }),
+    // The plan step: the start of its brief, and why the brief's file is missing when it is.
+    sample("step.finished", {
+      role: "planner",
+      detail: { step: "plan", status: "succeeded", durationMs: 9, brief: "# Brief" },
+    }),
+    sample("step.finished", {
+      role: "planner",
+      detail: { step: "plan", status: "succeeded", brief: "", briefError: "Error: ENOSPC" },
+    }),
     line("run.finished", { ...SUPERVISOR, detail: { items: 0 } }),
     line("backlog.scanned", { role: "scout", detail: { items: 0, pending: 0 } }),
     line("worktree.cleanup.failed", { ...SUPERVISOR, detail: { error: "Not a worktree" } }),
@@ -155,6 +164,14 @@ const BAD_LINES: readonly (readonly [string, string])[] = [
   [
     sample("step.finished", { detail: { step: "code", status: "succeeded", durationMs: "14m" } }),
     "detail.durationMs is not a number",
+  ],
+  [
+    sample("step.finished", { detail: { step: "plan", status: "succeeded", brief: 500 } }),
+    "detail.brief is not a string",
+  ],
+  [
+    sample("step.finished", { detail: { step: "plan", status: "succeeded", briefError: {} } }),
+    "detail.briefError is not a string",
   ],
   [sample("gate.failed", { detail: { pr: "7", summary: "" } }), "detail.pr is not a number"],
   [sample("run.started", { detail: { endAt: 7 } }), "detail.endAt is not a string"],

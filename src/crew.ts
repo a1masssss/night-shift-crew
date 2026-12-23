@@ -264,6 +264,7 @@ export function createCrew(setup: CrewSetup): Crew {
       // The state directory is `.nightshift` in the checkout: the prompt names the file from there.
       root: dirname(setup.stateDir),
     },
+    evidenceDir: paths.tirion,
     remember: (learned) => memory.learn(learned),
     conventions: (merged) =>
       recordConventions({ ask: (prompt) => askAgent(scribe, prompt), memory }, merged),

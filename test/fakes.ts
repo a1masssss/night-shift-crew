@@ -23,6 +23,9 @@ export const ITEM: BacklogItem = {
   priority: 2,
 };
 
+/** The brief the fake model answers every item with. */
+export const BRIEF = "Goal: handle the empty list.\nAcceptance criteria:\n- no crash";
+
 /** The convention the fake model names for every merged item it is asked about. */
 export const CONVENTION = "Tests replace the outside world with fakes.";
 
@@ -150,9 +153,7 @@ export class FakeWorld {
       if (said.system === CONVENTIONS_INSTRUCTIONS) {
         return this.call("conventions", said, () => ({ content: JSON.stringify([CONVENTION]) }));
       }
-      return this.call("plan", said, () => ({
-        content: "Goal: handle the empty list.\nAcceptance criteria:\n- no crash",
-      }));
+      return this.call("plan", said, () => ({ content: BRIEF }));
     },
   };
 
@@ -294,6 +295,7 @@ export function taskFixture(dir: string, fixture: TaskFixtureOptions = {}): Task
     ledger,
     reviseRounds: 3,
     budget: { itemMinutes: fixture.itemMinutes ?? 90, readLog: () => runLog.entries() },
+    evidenceDir: join(dir, "tirion"),
     ...(memory ? { remember: (learned: Learned) => memory.learn(learned) } : {}),
     log: (event, fields) => void runLog.append(event, fields),
   };

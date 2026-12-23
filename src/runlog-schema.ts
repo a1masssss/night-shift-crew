@@ -52,9 +52,16 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   },
   "step.started": { required: OF_AN_ITEM, detail: { step: "string" } },
   // The duration is what an item's time budget is measured on; a line of an older log has none.
+  // The plan step alone has a brief: its first 500 characters, and why its file is missing if so.
   "step.finished": {
     required: OF_AN_ITEM,
-    detail: { step: "string", status: "string", durationMs: "number?" },
+    detail: {
+      step: "string",
+      status: "string",
+      durationMs: "number?",
+      brief: "string?",
+      briefError: "string?",
+    },
   },
   "tirion.started": {
     required: OF_AN_ITEM,

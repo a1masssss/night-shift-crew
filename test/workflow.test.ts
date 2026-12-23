@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { activeMinutes } from "../src/duration.ts";
@@ -7,7 +8,14 @@ import { CrewMemory } from "../src/memory.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
 import { runTask, STEP_ROLES, stepDuration, TASK_STEPS } from "../src/workflow.ts";
 import type { Workspace } from "../src/worktree.ts";
-import { ITEM, logWorked, type TaskFixture, taskFixture, type WorldScript } from "./fakes.ts";
+import {
+  BRIEF,
+  ITEM,
+  logWorked,
+  type TaskFixture,
+  taskFixture,
+  type WorldScript,
+} from "./fakes.ts";
 import { tempDir } from "./helpers.ts";
 
 test("a green item goes from plan to merge and into the ledger", async (t) => {
@@ -462,6 +470,110 @@ test("what a red gate taught is recalled by the planner on a later item", async 
   assert.equal(second.world.startsOf("plan").length, 1);
   // An item that passed at once leaves no lesson.
   assert.equal((await memory.lessons()).length, 1);
+});
+
+/** The detail of the `step.finished` lines of the plan step, in the order they were written. */
+function planFinished({ runLog }: TaskFixture) {
+  return runLog
+    .entries()
+    .filter((entry) => entry.event === "step.finished" && entry.detail?.step === "plan")
+    .map((entry) => entry.detail);
+}
+
+test("the brief is kept with the item's evidence and its start is on the plan step's line", async (t) => {
+  const dir = tempDir(t);
+  const fixture = taskFixture(dir);
+
+  await runTask(fixture.options);
+
+  assert.deepEqual(readdirSync(join(dir, "tirion", "todo-1")), ["brief.md"]);
+  assert.equal(readFileSync(join(dir, "tirion", "todo-1", "brief.md"), "utf8"), BRIEF);
+  const [plan, ...more] = planFinished(fixture);
+  assert.deepEqual(more, []);
+  assert.equal(plan?.status, "succeeded");
+  assert.equal(plan?.brief, BRIEF);
+  assert.equal(typeof plan?.durationMs, "number");
+  // The plan step alone has a brief.
+  const others = fixture.runLog
+    .entries()
+    .filter((entry) => entry.event === "step.finished" && entry.detail?.step !== "plan");
+  assert.equal(others.length, 6);
+  for (const entry of others) assert.equal("brief" in (entry.detail ?? {}), false);
+});
+
+test("a long brief is kept whole in its file and cut to 500 characters on the line", async (t) => {
+  const dir = tempDir(t);
+  const fixture = taskFixture(dir);
+  const long = `# Brief\n\n${"Handle the empty list — no crash. ".repeat(40)}\nThe end.\n`;
+  const model = { ...fixture.world.model, generate: async () => ({ content: long }) };
+
+  const result = await runTask({ ...fixture.options, providers: [model] });
+
+  assert.equal(result.entry?.outcome, "merged");
+  assert.ok(long.length > 500);
+  assert.equal(readFileSync(join(dir, "tirion", "todo-1", "brief.md"), "utf8"), long);
+  assert.equal(planFinished(fixture)[0]?.brief, long.slice(0, 500));
+  // The Coder gets the whole brief, as before.
+  assert.ok(String(fixture.world.startsOf("code")[0]?.prompt).includes(long.trimEnd()));
+});
+
+test("a plan step repeated after a restart leaves the same one file", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, { hook: () => drain.abort() });
+  await runTask({ ...first.options, drain: drain.signal });
+  const file = join(dir, "tirion", "todo-1", "brief.md");
+  assert.equal(readFileSync(file, "utf8"), BRIEF);
+  const saved = first.checkpoints.load("todo-1");
+  assert.ok(saved);
+  // A checkpoint that cannot be continued: the restarted item plans again.
+  first.checkpoints.save({
+    ...saved,
+    checkpoint: { ...saved.checkpoint, graphFingerprint: "another-graph" },
+  });
+
+  const second = taskFixture(dir);
+  const result = await runTask(second.options);
+
+  assert.equal(result.entry?.outcome, "merged");
+  assert.equal(second.world.startsOf("plan").length, 2);
+  assert.deepEqual(readdirSync(join(dir, "tirion", "todo-1")), ["brief.md"]);
+  assert.equal(readFileSync(file, "utf8"), BRIEF);
+  assert.deepEqual(
+    planFinished(second).map((detail) => detail?.brief),
+    [BRIEF, BRIEF],
+  );
+});
+
+test("a resumed item that does not plan again keeps the brief it has", async (t) => {
+  const dir = tempDir(t);
+  const drain = new AbortController();
+  const first = taskFixture(dir, { hook: () => drain.abort() });
+  await runTask({ ...first.options, drain: drain.signal });
+
+  const second = taskFixture(dir);
+  const result = await runTask(second.options);
+
+  assert.equal(result.resumed, true);
+  assert.equal(second.world.startsOf("plan").length, 1);
+  assert.deepEqual(readdirSync(join(dir, "tirion", "todo-1")), ["brief.md"]);
+  assert.equal(readFileSync(join(dir, "tirion", "todo-1", "brief.md"), "utf8"), BRIEF);
+  assert.equal(planFinished(second).length, 1);
+});
+
+test("a brief that cannot be written is said on the line and the item goes on", async (t) => {
+  const dir = tempDir(t);
+  const fixture = taskFixture(dir);
+  // A file where the evidence directory should be: nothing can be created under it.
+  writeFileSync(join(dir, "tirion"), "");
+
+  const result = await runTask(fixture.options);
+
+  assert.equal(result.entry?.outcome, "merged");
+  const [plan] = planFinished(fixture);
+  assert.equal(plan?.brief, BRIEF);
+  assert.match(String(plan?.briefError), /ENOTDIR|EEXIST/);
+  assert.match(String(fixture.world.startsOf("code")[0]?.prompt), /Goal: handle the empty list\./);
 });
 
 test("every finished step is logged with the time it took", async (t) => {
