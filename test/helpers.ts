@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import type { RequestListener, ServerFactory } from "../src/dashboard.ts";
 import type { Fetch } from "../src/http.ts";
 import type { IntervalTimers } from "../src/runlog.ts";
 
@@ -39,6 +41,68 @@ export function manualTimers() {
     for (const { callback } of [...intervals.values()]) callback();
   };
   return { timers, intervals, tick };
+}
+
+/** What the listener of a fake HTTP server wrote for one request. */
+export interface FakeAnswer {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly body: string;
+}
+
+export interface FakeServerOptions {
+  /** Runs when the server is asked to listen, before it says that it does. */
+  readonly onListen?: () => void;
+  /** The error the server reports in place of listening, such as a port in use. */
+  readonly fail?: Error;
+}
+
+/**
+ * An HTTP server that opens no socket. `calls` is what was asked of it, in order, and `request`
+ * hands one request to the listener the server was made with and returns what it wrote.
+ */
+export function fakeServer(options: FakeServerOptions = {}) {
+  const calls: string[] = [];
+  let listener: RequestListener | undefined;
+  let failed: (error: Error) => void = () => {};
+  const createServer: ServerFactory = (handler) => {
+    calls.push("create");
+    listener = handler;
+    return {
+      once(_event, onError) {
+        failed = onError;
+      },
+      listen(port, host, listening) {
+        calls.push(`listen ${host}:${port}`);
+        if (options.fail) return failed(options.fail);
+        options.onListen?.();
+        listening();
+      },
+      close(closed) {
+        calls.push("close");
+        closed();
+      },
+    };
+  };
+  const request = (method?: string, url?: string): FakeAnswer => {
+    assert.ok(listener, "no server was made");
+    let head = { status: 0, headers: {} as Record<string, string> };
+    let body: string | undefined;
+    listener(
+      { method, url },
+      {
+        writeHead(status, headers) {
+          head = { status, headers };
+        },
+        end(text) {
+          body = text;
+        },
+      },
+    );
+    assert.ok(body !== undefined, "the listener did not end its answer");
+    return { ...head, body };
+  };
+  return { createServer, calls, request };
 }
 
 /** What a fake server answers: a response, or the error a dead connection throws. */

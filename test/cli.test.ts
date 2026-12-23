@@ -19,13 +19,21 @@ import {
   USAGE,
 } from "../src/cli.ts";
 import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
+import { DASHBOARD_USAGE } from "../src/dashboard.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
 import { RunLog, readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
 import type { CommandResult, RunCommand } from "../src/worktree.ts";
-import { fakeClock, fakeFetch, manualTimers, tempDir } from "./helpers.ts";
+import {
+  type FakeAnswer,
+  fakeClock,
+  fakeFetch,
+  fakeServer,
+  manualTimers,
+  tempDir,
+} from "./helpers.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
@@ -1009,6 +1017,145 @@ test("verify-log checks a run log against the schema and names its bad lines", a
   assert.match(USAGE, /^ {2}verify-log <file> /m);
 });
 
+/** Every file under a directory with its text, to show that a command wrote nothing. */
+function filesOf(dir: string): Record<string, string> {
+  const paths = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+  return Object.fromEntries(paths.map((path) => [path, readFileSync(path, "utf8")]));
+}
+
+/** A fake HTTP server that is asked for the status and the page, then stopped by SIGTERM. */
+function visitedServer(signals: () => EventEmitter) {
+  const answers: FakeAnswer[] = [];
+  const server = fakeServer({
+    onListen: () => {
+      answers.push(server.request("GET", "/api/status"), server.request("GET", "/"));
+      signals().emit("SIGTERM");
+    },
+  });
+  return { server, answers };
+}
+
+test("dashboard serves the run, its log and the ledger on 127.0.0.1 and writes nothing", async (t) => {
+  const { server, answers } = visitedServer(() => fixture.signals);
+  const fixture = setup(t, {
+    noConfig: true,
+    env: {},
+    context: { createServer: server.createServer },
+  });
+  const { context, out, err, dir, store, signals, setups, now } = fixture;
+  const run = openRun(store, "07:00", now()).state;
+  const log = new RunLog({ dir: join(dir, "runs"), runId: run.runId, now });
+  log.append("run.started", { role: "supervisor" });
+  log.append("item.started", { item: "todo-2", role: "supervisor" });
+  log.append("step.started", { item: "todo-2", role: "coder", detail: { step: "code" } });
+  const ledger = new Ledger({ path: statePaths(join(dir, ".nightshift")).ledger, now });
+  const merged = ledger.record({ item: "todo-1", outcome: "merged", title: ITEM.title });
+  const before = filesOf(dir);
+
+  // Without a configuration or a credential, and with no supervisor running.
+  assert.equal(await main(["dashboard", "--port", "8080"], context), EXIT_OK);
+
+  assert.deepEqual(server.calls, ["create", "listen 127.0.0.1:8080", "close"]);
+  assert.deepEqual(out, ["Dashboard: http://127.0.0.1:8080/ (read-only; Ctrl+C stops it)"]);
+  assert.deepEqual(err, []);
+  assert.deepEqual(
+    answers.map((answer) => answer.status),
+    [200, 200],
+  );
+  assert.deepEqual(JSON.parse(String(answers[0]?.body)), {
+    run,
+    item: "todo-2",
+    step: "code",
+    counts: { merged: 1, failed: 0, "needs-human": 0 },
+    events: log.entries(),
+    ledger: [merged],
+  });
+  assert.match(String(answers[1]?.body), /^<!doctype html>/);
+  assert.deepEqual(filesOf(dir), before);
+  assert.equal(signals.listenerCount("SIGTERM"), 0);
+  assert.deepEqual(setups, []);
+});
+
+test("dashboard before the first run serves nulls and empty collections, and creates no file", async (t) => {
+  const { server, answers } = visitedServer(() => fixture.signals);
+  const fixture = setup(t, {
+    noConfig: true,
+    env: {},
+    context: { createServer: server.createServer },
+  });
+
+  assert.equal(await main(["dashboard", "--port", "1"], fixture.context), EXIT_OK);
+
+  assert.equal(answers[0]?.status, 200);
+  assert.deepEqual(JSON.parse(String(answers[0]?.body)), {
+    run: null,
+    item: null,
+    step: null,
+    counts: { merged: 0, failed: 0, "needs-human": 0 },
+    events: [],
+    ledger: [],
+  });
+  assert.deepEqual(readdirSync(fixture.dir), []);
+});
+
+test("dashboard without a usable port prints its usage, exits with 1 and makes no server", async (t) => {
+  const server = fakeServer();
+  const { context, out, err, signals } = setup(t, {
+    noConfig: true,
+    env: {},
+    context: { createServer: server.createServer },
+  });
+  const refused = [
+    [],
+    ["--port"],
+    ["--port", "0"],
+    ["--port", "65536"],
+    ["--port", "abc"],
+    ["--port", "80.5"],
+    ["--port", "8080", "extra"],
+    ["8080"],
+    [JSON_FLAG],
+  ];
+
+  for (const args of refused) {
+    assert.equal(await main(["dashboard", ...args], context), EXIT_FAILED, JSON.stringify(args));
+  }
+
+  assert.deepEqual(
+    err,
+    refused.map(() => DASHBOARD_USAGE),
+  );
+  assert.deepEqual(out, []);
+  assert.deepEqual(server.calls, []);
+  assert.equal(signals.listenerCount("SIGTERM"), 0);
+  assert.match(USAGE, /^ {2}dashboard --port <n> /m);
+
+  // The same with the server of node:http, which is never made either.
+  const real = setup(t, { noConfig: true, env: {} });
+  assert.equal(await main(["dashboard"], real.context), EXIT_FAILED);
+  assert.deepEqual(real.err, [DASHBOARD_USAGE]);
+});
+
+test("dashboard on a port that cannot be listened on fails with the reason", async (t) => {
+  const reason = "listen EADDRINUSE: address already in use 127.0.0.1:8080";
+  const server = fakeServer({ fail: new Error(reason) });
+  const { context, out, err, signals } = setup(t, {
+    noConfig: true,
+    env: {},
+    context: { createServer: server.createServer },
+  });
+
+  assert.equal(await main(["dashboard", "--port", "8080"], context), EXIT_FAILED);
+
+  assert.deepEqual(err, [`nightshift dashboard failed: ${reason}`]);
+  assert.deepEqual(out, []);
+  assert.deepEqual(server.calls, ["create", "listen 127.0.0.1:8080"]);
+  assert.equal(signals.listenerCount("SIGTERM"), 0);
+});
+
 test("anything but one known command prints the usage", async (t) => {
   const { context, out, err } = setup(t);
 
@@ -1021,7 +1168,7 @@ test("anything but one known command prints the usage", async (t) => {
     assert.equal(await main([flag], context), EXIT_OK);
   }
   assert.deepEqual(out, [USAGE, USAGE, USAGE]);
-  for (const command of ["start", "status", "report", "scout", "doctor", "history"]) {
+  for (const command of ["start", "status", "report", "scout", "doctor", "history", "dashboard"]) {
     assert.match(USAGE, new RegExp(`^ {2}${command} `, "m"));
   }
 });
