@@ -119,6 +119,11 @@ test("a red gate hands the findings to the coder and reuses the pull request", a
   ]);
   assert.match(String(world.startsOf("code")[1]?.prompt), /quality gate. Findings:\nfinding 1/);
   assert.equal(world.state().opened, 1);
+  // The Gatekeeper is told the round each time: its summary comment counts the revise rounds.
+  assert.deepEqual(
+    world.startsOf("open_pr").map((call) => call.rounds),
+    [0, 1],
+  );
   assert.equal(ledger.get("todo-1")?.outcome, "merged");
   const events = runLog.entries().map((entry) => entry.event);
   assert.equal(events.filter((event) => event === "pr.opened").length, 1);

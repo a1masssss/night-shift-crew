@@ -76,6 +76,7 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
       json: { check_runs: [{ name: "check", status: "completed", conclusion: "success" }] },
     },
     "/status": { json: { statuses: [] } },
+    "/issues/7/comments": { json: [] },
     "/api/project_pull_requests/list": {
       json: {
         pullRequests: [{ key: "7", status: { qualityGateStatus: "OK" }, commit: { sha: SHA } }],
@@ -136,6 +137,9 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   assert.equal(check?.options.cwd, worktree);
   assert.deepEqual(world.started(), ["plan", "code"]);
   assert.ok(requests.some((request) => request.method === "PUT"));
+  // The pull request got its summary comment, and nothing about it had to be logged.
+  assert.ok(requests.some((request) => request.url.endsWith("/issues/7/comments")));
+  assert.ok(!events.includes("pr.summary.failed"));
   assert.ok(events.includes("pr.merged"));
   assert.equal(events.at(-1), "item.finished");
 

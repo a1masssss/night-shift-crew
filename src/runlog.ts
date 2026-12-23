@@ -26,6 +26,8 @@ export const RUN_EVENTS = [
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",
+  // And the Gatekeeper: the summary comment of a pull request that could not be written.
+  "pr.summary.failed",
 ] as const;
 
 export type RunEvent = (typeof RUN_EVENTS)[number];

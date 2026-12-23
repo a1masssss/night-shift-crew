@@ -81,6 +81,13 @@ export interface WorkflowJob {
   readonly conclusion: string;
 }
 
+/** One comment on an issue or a pull request. */
+export interface IssueComment {
+  readonly id: number;
+  /** The comment's text, "" when it has none. */
+  readonly body: string;
+}
+
 export interface NewIssue {
   readonly title: string;
   readonly body: string;
@@ -118,6 +125,9 @@ export function githubHeaders(token: string): Record<string, string> {
 
 const PAGE = { per_page: 100 };
 
+/** The pages of comments read at most: a server that never sends a short page ends there. */
+const COMMENT_PAGES = 30;
+
 /** A check run concluded one of these ways did not fail. */
 const PASSED_CONCLUSIONS = ["success", "neutral", "skipped"];
 
@@ -139,6 +149,10 @@ function pullRequestOf(value: unknown): PullRequest {
 /** A label is an object with a name, or in old answers the name itself. */
 function labelOf(value: unknown): string {
   return asString(isRecord(value) ? value.name : value);
+}
+
+function commentOf(comment: Record<string, unknown>): IssueComment {
+  return { id: Number(comment.id), body: asString(comment.body) };
 }
 
 function issueOf(issue: Record<string, unknown>): Issue {
@@ -357,6 +371,26 @@ export class GitHubClient {
 
   async comment(number: number, body: string): Promise<void> {
     await this.#api.send("POST", `${this.#repo}/issues/${number}/comments`, { body });
+  }
+
+  /**
+   * Every comment on an issue or a pull request with its id, read page by page. GitHub lists
+   * them by ascending id, so the oldest comes first.
+   */
+  async listComments(number: number): Promise<IssueComment[]> {
+    const path = `${this.#repo}/issues/${number}/comments`;
+    const found: IssueComment[] = [];
+    for (let page = 1; page <= COMMENT_PAGES; page += 1) {
+      const rows = asRecords(await this.#api.get(path, { ...PAGE, page }));
+      found.push(...rows.filter((row) => typeof row.id === "number").map(commentOf));
+      if (rows.length < PAGE.per_page) break;
+    }
+    return found;
+  }
+
+  /** Replaces the text of a comment, which keeps its id. */
+  async updateComment(id: number, body: string): Promise<void> {
+    await this.#api.send("PATCH", `${this.#repo}/issues/comments/${id}`, { body });
   }
 }
 

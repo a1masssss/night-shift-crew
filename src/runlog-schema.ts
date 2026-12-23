@@ -100,6 +100,7 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
       narrated: "boolean",
     },
   },
+  "pr.summary.failed": { required: OF_AN_ITEM, detail: { pr: "number", error: "string" } },
 };
 
 /** The type of each field of a line that not every event has. */

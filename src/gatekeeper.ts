@@ -12,6 +12,7 @@ import {
 import { GitHubClient, githubIssueNumber, type MergeMethod, type PullRequest } from "./github.ts";
 import { type Fetch, HttpError, isTransient, type Sleep, wallSleep } from "./http.ts";
 import type { BacklogItem } from "./item.ts";
+import { upsertPrSummary } from "./pr-summary.ts";
 import type { Reviewer, ReviewRequest } from "./roles/gatekeeper.ts";
 import { SonarClient } from "./sonar.ts";
 import type {
@@ -19,7 +20,9 @@ import type {
   GateResult,
   MergeResult,
   OpenedPullRequest,
+  OpenPrRequest,
   PullRequestRef,
+  StepLog,
 } from "./steps.ts";
 import { outputTail, type RunCommand } from "./worktree.ts";
 
@@ -35,6 +38,8 @@ export type GitHubApi = Pick<
   | "addLabels"
   | "comments"
   | "comment"
+  | "listComments"
+  | "updateComment"
 >;
 
 /** The part of the SonarQube client the Gatekeeper uses; tests pass a fake. */
@@ -138,6 +143,8 @@ export interface CrewGatekeeperOptions {
   readonly mergeMethod?: MergeMethod;
   /** The Gatekeeper agent: words the findings of a red gate. Without it they go to the Coder raw. */
   readonly reviewer?: Reviewer;
+  /** Writes the run log event of a summary comment that could not be written. */
+  readonly log?: StepLog;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
   readonly sleep?: Sleep;
@@ -163,17 +170,18 @@ export class CrewGatekeeper implements Gatekeeper {
     this.#sleep = options.sleep ?? wallSleep;
   }
 
-  async openPr(request: {
-    readonly item: BacklogItem;
-    readonly branch: string;
-    readonly worktree: string;
-    readonly brief: string;
-  }): Promise<OpenedPullRequest> {
+  async openPr(request: OpenPrRequest): Promise<OpenedPullRequest> {
+    const { branch } = request;
+    await this.#push(branch, request.worktree);
+    const existing = await this.#options.github.findPullRequest(branch);
+    // The pull request of an earlier pass: a revise round pushed to it, or the run was restarted.
+    if (existing) return this.#summarized(opened(existing, false), request);
+    return this.#summarized(await this.#create(request), request);
+  }
+
+  async #create(request: OpenPrRequest): Promise<OpenedPullRequest> {
     const { github } = this.#options;
     const { item, branch } = request;
-    await this.#push(branch, request.worktree);
-    const existing = await github.findPullRequest(branch);
-    if (existing) return opened(existing, false);
     try {
       const created = await github.createPullRequest({
         branch,
@@ -189,6 +197,23 @@ export class CrewGatekeeper implements Gatekeeper {
       if (!late) throw error;
       return opened(late, false);
     }
+  }
+
+  /**
+   * The pull request, once its one summary comment says where the item stands: written when the
+   * pull request opens, and the same comment updated on every later pass.
+   */
+  async #summarized(pr: OpenedPullRequest, request: OpenPrRequest): Promise<OpenedPullRequest> {
+    const { github, log } = this.#options;
+    await upsertPrSummary({
+      github,
+      pr: pr.number,
+      item: request.item,
+      brief: request.brief,
+      rounds: request.rounds,
+      ...(log ? { log } : {}),
+    });
+    return pr;
   }
 
   async #openedMeanwhile(branch: string, error: unknown): Promise<PullRequest | undefined> {
@@ -367,6 +392,8 @@ export interface GatekeeperSetup {
   /** Runs `git push`, in the sandbox of the target repository. */
   readonly run: RunCommand;
   readonly reviewer?: Reviewer;
+  /** Writes the crew's run log events. */
+  readonly log?: StepLog;
   readonly fetch?: Fetch;
   readonly now?: () => Date;
   readonly sleep?: Sleep;
@@ -388,6 +415,7 @@ export function createGatekeeper(setup: GatekeeperSetup): CrewGatekeeper {
     gateTimeoutMs: config.limits.gateTimeoutMinutes * 60_000,
     gatePollMs: config.limits.gatePollSeconds * 1000,
     ...(setup.reviewer ? { reviewer: setup.reviewer } : {}),
+    ...(setup.log ? { log: setup.log } : {}),
     ...(setup.now ? { now: setup.now } : {}),
     ...(setup.sleep ? { sleep: setup.sleep } : {}),
   });
