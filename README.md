@@ -171,6 +171,23 @@ Secrets come from the environment only and are listed in [.env.example](.env.exa
 
 `deploy/nightshift.service` and `deploy/nightshift.timer` run the supervisor as a systemd user unit: the timer starts a shift every evening at 22:00, the service restarts the supervisor after a crash, and a stop lets the step in flight finish. The install steps are at the top of [deploy/nightshift.service](deploy/nightshift.service).
 
+## Operations
+
+### Pausing the crew
+
+To hold the crew without stopping the supervisor, create the pause file in the crew's checkout, the directory `start` runs in. Remove it to carry on; no restart is needed.
+
+```sh
+touch .nightshift/PAUSE    # pause
+rm .nightshift/PAUSE       # resume
+```
+
+- **The item in flight finishes first**, through its merge and its ledger entry. No other item starts while the file is there.
+- **The file is checked between items only**, just before an item starts: the first item of a run and an item resumed after a restart included. A file created and removed while one item is in flight changes nothing, and neither does one that is there while the backlog is empty.
+- **Only its existence counts.** The content is ignored, and the supervisor never creates or deletes the file. `.nightshift/` is git-ignored, so the file does not make the checkout dirty.
+- **The hold is in the run log**: `run.paused` once when it begins and `run.unpaused` once when the file is gone, with the `heartbeat` every 60 seconds in between. The supervisor looks for the file every 5 seconds, and scans the backlog again before it takes the next item.
+- **The end time and a stop still apply.** A hold that ends at the end time or on SIGTERM logs no `run.unpaused`, and a supervisor started again with the file still there logs a new `run.paused`.
+
 ## What a night leaves behind
 
 **Run log.** `runs/<run-id>.jsonl`, append-only, one JSON object per line:
@@ -258,6 +275,7 @@ Every key is always present, in the order above, and the same facts give the sam
 ```
 .nightshift/
   run.json              the run the supervisor is on
+  PAUSE                 yours to create and remove: while it is there, no item starts
   ledger.jsonl          one line per finished item
   checkpoints/          the latest workflow checkpoint of each item in flight
   tirion/<item-id>/     the result file and session export of each Tirion run
@@ -285,6 +303,7 @@ Tests use no network, no wall clock and no real model: git, GitHub, SonarQube, T
 ```
 src/
   supervisor.ts        loop, signals, end time
+  pause.ts             the pause file and the hold between items
   dryrun.ts            what `start --dry-run` lists
   workflow.ts          the task workflow
   steps.ts             what each step of the workflow does

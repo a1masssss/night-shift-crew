@@ -6,6 +6,7 @@ import { type TestContext, test } from "node:test";
 import { CheckpointStore } from "../src/checkpoint.ts";
 import { type BacklogItem, itemToJson } from "../src/item.ts";
 import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
+import { PAUSE_POLL_INTERVAL_MS } from "../src/pause.ts";
 import { RunLog } from "../src/runlog.ts";
 import type { Backlog } from "../src/scout/scout.ts";
 import {
@@ -124,6 +125,65 @@ function setup(t: TestContext, scenario: Scenario = {}) {
   };
 }
 
+/** Saves a checkpoint of an item, as a process killed during its workflow leaves one. */
+function saveCheckpoint(checkpoints: CheckpointStore, id: string, input: unknown): void {
+  checkpoints.save({
+    item: id,
+    workflowId: "nightshift-task",
+    workflowRunId: "run-1",
+    input: input as never,
+    checkpoint: {
+      id: "c1",
+      phase: "after_superstep",
+      superstep: 2,
+      nextNodeIds: [],
+      state: {},
+    } as never,
+  });
+}
+
+/** How many polls of a hold find the fake pause file before it is gone. */
+const POLLS = 3;
+
+/**
+ * A supervisor with a fake pause file. The test puts it there (`file.there`), and it is gone
+ * after `POLLS` polls of a hold. A heartbeat is due at every sleep that finds the file.
+ */
+function setupPausable(t: TestContext, scenario: Scenario = {}) {
+  const file = { there: false, polls: 0 };
+  const fixture = setup(t, {
+    ...scenario,
+    options: {
+      paused: () => file.there,
+      sleep: async (ms) => {
+        fixture.sleeps.push(ms);
+        fixture.advance(ms);
+        if (!file.there) return;
+        fixture.tick();
+        file.polls += 1;
+        file.there = file.polls < POLLS;
+      },
+      ...scenario.options,
+    },
+  });
+  return { ...fixture, file };
+}
+
+/** A play that logs its item the way the workflow does, with `during` between start and end. */
+function worked(log: () => RunLog, id: string, during: () => void = () => {}): Play {
+  return () => {
+    log().append("item.started", { item: id, role: "supervisor" });
+    during();
+    log().append("item.finished", { item: id, role: "supervisor" });
+    return "merged";
+  };
+}
+
+/** The events of a hold by the fake pause file, with the heartbeat of each of its polls. */
+const HOLD = ["run.paused", ...Array<string>(POLLS).fill("heartbeat"), "run.unpaused"];
+
+const ITEM_RUN = ["item.started", "item.finished"];
+
 test("pendingItems keeps the order of the backlog and leaves out what the ledger holds", () => {
   const urgent = item("c", 1);
   const late = item("d", 5);
@@ -210,21 +270,7 @@ test("a start hook that fails does not stop the night", async (t) => {
 test("a restart resumes the item in flight from its checkpoint before it scans", async (t) => {
   const fixture = setup(t, { scans: [[A, B]], options: { resumed: true } });
   const { supervisor, ledger, checkpoints, ran, events } = fixture;
-  const checkpoint = {
-    id: "c1",
-    phase: "after_superstep",
-    superstep: 2,
-    nextNodeIds: [],
-    state: {},
-  };
-  const save = (id: string, input: unknown) =>
-    checkpoints.save({
-      item: id,
-      workflowId: "nightshift-task",
-      workflowRunId: "run-1",
-      input: input as never,
-      checkpoint: checkpoint as never,
-    });
+  const save = (id: string, input: unknown) => saveCheckpoint(checkpoints, id, input);
   save("b", itemToJson(B));
   // Left by a kill between the ledger entry and the cleanup.
   save("done", itemToJson(item("done")));
@@ -293,6 +339,166 @@ test("a stop during an idle sleep ends the sleep", async (t) => {
   assert.equal((await supervisor.run()).status, "stopped");
   assert.equal(signals.length, 1);
   assert.equal(signals[0]?.aborted, true);
+});
+
+test("a pause file that appears during an item holds the crew before the next one", async (t) => {
+  const fixture = setupPausable(t, {
+    scans: [[A, B]],
+    plays: {
+      a: worked(
+        () => fixture.log,
+        "a",
+        () => {
+          fixture.file.there = true;
+        },
+      ),
+      b: worked(() => fixture.log, "b"),
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  // The item in flight finished; the next one started only once the file was gone.
+  assert.deepEqual(result, { status: "finished", items: 2 });
+  assert.deepEqual(fixture.ran, ["a", "b"]);
+  const expected = [
+    "run.started",
+    "backlog.scanned",
+    ...ITEM_RUN,
+    "backlog.scanned",
+    ...HOLD,
+    "backlog.scanned",
+    ...ITEM_RUN,
+    "backlog.scanned",
+  ];
+  assert.deepEqual(fixture.events().slice(0, expected.length), expected);
+  // One event at each end of the hold, however many polls it took.
+  const holds = fixture.log.entries().filter((line) => line.event.startsWith("run."));
+  assert.deepEqual(
+    holds.map((line) => line.event),
+    ["run.started", "run.paused", "run.unpaused", "run.finished"],
+  );
+  assert.deepEqual(Object.keys(holds[1] ?? {}), ["ts", "run", "event", "role"]);
+  assert.equal(holds[1]?.role, "supervisor");
+  assert.equal(holds[2]?.role, "supervisor");
+  const polls = Array<number>(POLLS).fill(PAUSE_POLL_INTERVAL_MS);
+  assert.deepEqual(fixture.sleeps.slice(0, POLLS + 1), [...polls, IDLE_MS]);
+  assert.equal(fixture.intervals.size, 0);
+});
+
+test("a pause file that is there at the start holds the crew before the first item", async (t) => {
+  const fixture = setupPausable(t, {
+    scans: [[A]],
+    plays: { a: worked(() => fixture.log, "a") },
+  });
+  fixture.file.there = true;
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["a"]);
+  const expected = ["run.started", "backlog.scanned", ...HOLD, "backlog.scanned", ...ITEM_RUN];
+  assert.deepEqual(fixture.events().slice(0, expected.length), expected);
+});
+
+test("a pause file created and removed during one item holds nothing", async (t) => {
+  const fixture = setupPausable(t, {
+    scans: [[A, B]],
+    plays: {
+      a: worked(
+        () => fixture.log,
+        "a",
+        () => {
+          fixture.file.there = true;
+          fixture.file.there = false;
+        },
+      ),
+      b: worked(() => fixture.log, "b"),
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.events(), [
+    "run.started",
+    "backlog.scanned",
+    ...ITEM_RUN,
+    "backlog.scanned",
+    ...ITEM_RUN,
+    "backlog.scanned",
+    "backlog.scanned",
+    "run.finished",
+  ]);
+  assert.deepEqual(fixture.sleeps, [IDLE_MS, 3 * MINUTE]);
+});
+
+test("a pause file holds nothing while there is no item to start", async (t) => {
+  const fixture = setupPausable(t, { endsAfterMinutes: 5 });
+  fixture.file.there = true;
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.sleeps, [IDLE_MS]);
+  assert.deepEqual(fixture.events(), [
+    "run.started",
+    "backlog.scanned",
+    "heartbeat",
+    "run.finished",
+  ]);
+});
+
+test("a restart with a pause file holds the item in flight until the file is gone", async (t) => {
+  const fixture = setupPausable(t, {
+    options: { resumed: true },
+    plays: { b: worked(() => fixture.log, "b") },
+  });
+  saveCheckpoint(fixture.checkpoints, "b", itemToJson(B));
+  fixture.file.there = true;
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(fixture.ran, ["b"]);
+  const expected = ["run.resumed", ...HOLD, ...ITEM_RUN, "backlog.scanned"];
+  assert.deepEqual(fixture.events().slice(0, expected.length), expected);
+});
+
+test("a stop during a hold ends it, and the item in flight is left to the next start", async (t) => {
+  const stop = new AbortController();
+  const signals: AbortSignal[] = [];
+  const { supervisor, checkpoints, ran, events } = setup(t, {
+    options: {
+      resumed: true,
+      stop: stop.signal,
+      paused: () => true,
+      sleep: async (_ms, signal) => {
+        signals.push(signal);
+        stop.abort();
+      },
+    },
+  });
+  saveCheckpoint(checkpoints, "b", itemToJson(B));
+
+  assert.deepEqual(await supervisor.run(), { status: "stopped", items: 0 });
+  assert.deepEqual(ran, []);
+  // The sleep of the hold is one a stop ends, and the file is still there: no `run.unpaused`.
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0]?.aborted, true);
+  assert.deepEqual(events(), ["run.resumed", "run.paused"]);
+  assert.deepEqual(checkpoints.items(), ["b"]);
+});
+
+test("a hold does not outlast the end time: the run finishes with the pause file there", async (t) => {
+  const { supervisor, ran, sleeps, calls, events } = setup(t, {
+    scans: [[A]],
+    endsAfterMinutes: 1,
+    options: { paused: () => true },
+  });
+
+  assert.deepEqual(await supervisor.run(), { status: "finished", items: 0 });
+  assert.deepEqual(ran, []);
+  const polls = MINUTE / PAUSE_POLL_INTERVAL_MS;
+  assert.deepEqual(sleeps, Array<number>(polls).fill(PAUSE_POLL_INTERVAL_MS));
+  assert.deepEqual(events(), ["run.started", "backlog.scanned", "run.paused", "run.finished"]);
+  assert.equal(calls.reports, 1);
 });
 
 test("the end time drains the item in flight, and the run finishes", async (t) => {

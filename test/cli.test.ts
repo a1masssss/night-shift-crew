@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -289,6 +289,37 @@ test("SIGTERM finishes the step in flight and leaves the run to the next start",
 
   await main(["status"], context);
   assert.equal(String(out.at(-1)).split("\n")[2], "Current item: todo-1, step code");
+});
+
+test("start takes no item while .nightshift/PAUSE is there, and carries on once it is removed", async (t) => {
+  const polls: boolean[] = [];
+  const fixture = setup(t, {
+    context: {
+      sleep: async (ms) => {
+        fixture.setTime(fixture.now().getTime() + ms);
+        if (!existsSync(pauseFile)) return;
+        // The supervisor left the file alone; the operator removes it at the second poll.
+        polls.push(fixture.events(String(fixture.store.load()?.runId)).includes("item.started"));
+        if (polls.length === 2) rmSync(pauseFile);
+      },
+    },
+  });
+  const pauseFile = join(fixture.dir, ".nightshift", "PAUSE");
+  mkdirSync(join(fixture.dir, ".nightshift"));
+  writeFileSync(pauseFile, "");
+
+  assert.equal(await main(["start"], fixture.context), EXIT_OK);
+
+  assert.deepEqual(polls, [false, false]);
+  const logged = fixture.events(String(fixture.store.load()?.runId));
+  assert.deepEqual(logged.slice(0, 6), [
+    "run.started",
+    "backlog.scanned",
+    "run.paused",
+    "run.unpaused",
+    "backlog.scanned",
+    "item.started",
+  ]);
 });
 
 test("a second signal ends the process at once", async (t) => {

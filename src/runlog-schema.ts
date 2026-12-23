@@ -32,6 +32,8 @@ const PULL_REQUEST: EventSchema = {
 };
 const GATE: EventSchema = { required: OF_AN_ITEM, detail: { pr: "number", summary: "string" } };
 const FAILURE: EventSchema = { required: OF_THE_RUN, detail: { error: "string" } };
+/** The start and the end of a hold by the pause file: the line itself says all there is. */
+const HOLD: EventSchema = { required: ["role"], detail: {} };
 
 /**
  * Every event of the run log as the crew writes it today: one entry for each name in
@@ -86,6 +88,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "log.publish.failed": FAILURE,
   // With the item whose worktree stayed behind, when it is the one of an item that just ended.
   "worktree.cleanup.failed": FAILURE,
+  "run.paused": HOLD,
+  "run.unpaused": HOLD,
   "quality.measured": {
     required: OF_THE_RUN,
     detail: { at: "string", issues: "number?", coverage: "number?" },

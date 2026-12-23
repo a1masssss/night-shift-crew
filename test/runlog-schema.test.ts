@@ -49,6 +49,8 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
   },
   "log.publish.failed": { ...SUPERVISOR, detail: { error: "The push was rejected" } },
   "worktree.cleanup.failed": { ...SUPERVISOR, item: ITEM, detail: { error: "Not a worktree" } },
+  "run.paused": SUPERVISOR,
+  "run.unpaused": SUPERVISOR,
   "quality.measured": { role: "reporter", detail: { at: "start", issues: 12, coverage: 91.4 } },
   "report.written": {
     role: "reporter",
@@ -190,6 +192,8 @@ const INDIRECT_EMITS: Readonly<Record<string, readonly string[]>> = {
   "reporter.ts: QUALITY_EVENT": ["quality.measured"],
   // `ActivityRunLog.append`: hands its own argument on to `RunLog.append`.
   "supervisor.ts: event": [],
+  // `Supervisor.#hold`: forwards the two literals of `holdWhilePaused` in src/pause.ts.
+  "supervisor.ts: pauseEvent": [],
   // `openSession`: the workflow event given to `stepLogger`, whose two names are literals.
   "workflow.ts: event": [],
 };

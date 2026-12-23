@@ -56,6 +56,7 @@ An item also has a time budget, `limits.itemMinutes` (default 90). Its active ti
 - Loop: refresh the backlog, take the next item that is not in the ledger, run its workflow, repeat. When the backlog is empty, sleep and rescan.
 - Stops at a configured end time, then runs the Reporter.
 - Handles SIGTERM by finishing the current step's checkpoint and exiting.
+- Pause file: while `.nightshift/PAUSE` exists, no item starts. The file is looked for just before an item starts, never during one and not when there is no item to start, so the item in flight finishes. The supervisor logs `run.paused` once, looks again every 5 seconds while the heartbeats go on, logs `run.unpaused` once when the file is gone, and scans the backlog again. Only the existence of the file counts, and the supervisor never creates or deletes it. The end time and SIGTERM end a hold without a `run.unpaused`.
 
 ## Durability (the pull-the-plug test)
 
@@ -138,6 +139,7 @@ Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 ```
 src/
   supervisor.ts        loop, signals, end time
+  pause.ts             the pause file and the hold between items
   workflow.ts          the task workflow
   checkpoint.ts        atomic checkpoint saver and loader
   ledger.ts            append-only ledger

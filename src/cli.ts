@@ -26,6 +26,7 @@ import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
+import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
 import { type IntervalTimers, readRunLog } from "./runlog.ts";
@@ -187,6 +188,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       resumed: opened.resumed,
       idleSleepMs: config.limits.idleSleepSeconds * 1000,
       stop: shift.stop,
+      paused: pauseFileCheck(stateDirOf(ctx)),
       heartbeatDetail: () => log.activity.detail(),
       started: () => crew.reporter.baseline(opened.state),
       publish: () => publish(log.path, `Log night shift run ${runId}`),
