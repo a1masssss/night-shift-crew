@@ -188,6 +188,10 @@ Every command takes `--config <path>`, before or after its name and beside its o
   - Both scripts are written from the command table the CLI chooses a command with (`COMMAND_TABLE` in `src/cli.ts`), so a command or a flag added there is in both. They complete a command named `nightshift`: the commands in the first position, then the flags of the command that was named and `--config`. A flag is offered to a word that starts with `-`; a value of a flag and any other argument are left to the shell's completion of files.
   - Each script is one to source. bash: `source <(npm run --silent nightshift -- completion bash)`. zsh, after `compinit`: `source <(npm run --silent nightshift -- completion zsh)`. `--silent` keeps the banner of `npm run` out of the script.
   - Exit 2, with the usage on standard error and nothing on standard output, without a shell, with one that is not `bash` or `zsh`, or with anything after it.
+- `help`, `--help` or `-h` in place of a command: print the usage of the program on standard output and exit 0: every command with its summary, and `--config` with its default.
+  - `help <command>`, and `--help` or `-h` anywhere after the name of a command, print the usage of that command on standard output and exit 0, and nothing of the command runs: its synopsis, its summary, its flags and `--config`, each with its description and with its default when it has one, and one example. Both forms print the same text.
+  - Every usage is written by `src/usage.ts` from the command table (`COMMAND_TABLE` in `src/cli.ts`), the one the completion scripts are written from, so a command or a flag added there is in the usage too.
+  - A word that is not a command, also after `help` or before `--help`, exits with 2 and prints on standard error `unknown command: <word>`, then `Did you mean "<command>"?` when a command is within an edit distance of 2 of the word (the nearest one, and the first of the table among equals), then the usage of the program. A line without a command, and a command with arguments it does not take, print the usage of the program on standard error and exit with 2.
 
 ## Repository layout
 

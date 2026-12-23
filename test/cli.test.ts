@@ -17,15 +17,19 @@ import {
   USAGE,
 } from "../src/cli.ts";
 import { completionScript } from "../src/completion.ts";
+import { CONFIG_ENV, DEFAULT_CONFIG_PATH } from "../src/config.ts";
 import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
 import { DASHBOARD_USAGE } from "../src/dashboard.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
 import { EXIT_CODES, type ExitCode } from "../src/exit-codes.ts";
 import type { BacklogItem } from "../src/item.ts";
 import { Ledger } from "../src/ledger.ts";
-import { MEMORY_USAGE } from "../src/memory-command.ts";
+import { MEMORY_FLAGS, MEMORY_USAGE } from "../src/memory-command.ts";
 import { RunLog, readRunLog } from "../src/runlog.ts";
 import { openRun, type RunState, RunStateStore } from "../src/runstate.ts";
+import { TIMELINE_USAGE } from "../src/timeline-command.ts";
+import { commandUsage, programUsage } from "../src/usage.ts";
+import { VERIFY_LOG_USAGE } from "../src/verify-log.ts";
 import type { CommandResult, RunCommand } from "../src/worktree.ts";
 import {
   type FakeAnswer,
@@ -48,6 +52,16 @@ const ENV = {
   GITHUB_TOKEN: "github-credential",
   SONARQUBE_TOKEN: "sonar-credential",
 };
+
+/** The usage of one command, as `<command> --help` prints it. */
+function usageOf(command: string): string {
+  return String(commandUsage(command, COMMAND_TABLE));
+}
+
+/** What a word that is not a command, and is close to none, is answered with on standard error. */
+function unknownAnswer(word: string): string {
+  return `unknown command: ${word}\n${USAGE}`;
+}
 
 const ITEM: BacklogItem = {
   id: "todo-1",
@@ -834,16 +848,18 @@ test("--dry-run belongs to start alone", async (t) => {
     ["report", DRY_RUN_FLAG],
     ["scout", DRY_RUN_FLAG],
     ["doctor", DRY_RUN_FLAG],
-    ["help", DRY_RUN_FLAG],
     ["start", DRY_RUN_FLAG, "extra"],
     ["start", "--dryrun"],
   ]) {
     assert.equal(await main(argv, context), EXIT_CODES.USAGE);
   }
-  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.deepEqual(err.splice(0), [USAGE, USAGE, USAGE, USAGE, USAGE, USAGE]);
+  // After a help word it is not a command either.
+  assert.equal(await main(["help", DRY_RUN_FLAG], context), EXIT_CODES.USAGE);
+  assert.deepEqual(err, [unknownAnswer(DRY_RUN_FLAG)]);
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
-  assert.match(USAGE, /^ {2}start .*--dry-run/m);
+  assert.match(usageOf("start"), /^Usage: .* start \[--dry-run\]$/m);
 });
 
 test("status before the first run says how to start one", async (t) => {
@@ -910,13 +926,14 @@ test("--json belongs to status alone, and no other argument may follow a command
     ["scout", JSON_FLAG],
     ["status", JSON_FLAG, "extra"],
     ["status", "--JSON"],
-    ["help", JSON_FLAG],
   ]) {
     assert.equal(await main(argv, context), EXIT_CODES.USAGE);
   }
-  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.deepEqual(err.splice(0), [USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.equal(await main(["help", JSON_FLAG], context), EXIT_CODES.USAGE);
+  assert.deepEqual(err, [unknownAnswer(JSON_FLAG)]);
   assert.deepEqual(out, []);
-  assert.match(USAGE, /^ {2}status .*--json/m);
+  assert.match(usageOf("status"), /^Usage: .* status \[--json\]$/m);
 });
 
 test("scout prints the backlog with what the ledger holds, and needs no model credential", async (t) => {
@@ -1125,7 +1142,7 @@ test("config prints the settings in effect and which credentials are set, changi
   // No crew, no git, no state directory, no run log.
   assert.deepEqual(setups, []);
   assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
-  assert.match(USAGE, /^ {2}config .*--json/m);
+  assert.match(usageOf("config"), /^Usage: .* config \[--json\]$/m);
 });
 
 test("config --json prints one JSON object in place of the lines", async (t) => {
@@ -1388,7 +1405,7 @@ test("history lists the runs that have a log under runs/, as lines or with --jso
 
   // No other flag follows the command.
   assert.equal(await main(["history", DRY_RUN_FLAG], context), EXIT_CODES.USAGE);
-  assert.match(USAGE, /^ {2}history .*--json/m);
+  assert.match(usageOf("history"), /^Usage: .* history \[--json\]$/m);
 });
 
 test("verify-log checks a run log against the schema and names its bad lines", async (t) => {
@@ -1419,7 +1436,7 @@ test("verify-log checks a run log against the schema and names its bad lines", a
   assert.match(String(err[0]), /^Cannot read the run log .*night-0\.jsonl: ENOENT/);
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
-  assert.match(USAGE, /^ {2}verify-log <file> /m);
+  assert.match(usageOf("verify-log"), /^Usage: .* verify-log <file>$/m);
 });
 
 test("timeline writes a run log as one HTML page, without a run, a configuration or a credential", async (t) => {
@@ -1454,7 +1471,7 @@ test("timeline writes a run log as one HTML page, without a run, a configuration
   assert.equal(existsSync(page), false);
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
-  assert.match(USAGE, /^ {2}timeline <run-log> --out <file\.html> /m);
+  assert.match(usageOf("timeline"), /^Usage: .* timeline <run-log> --out <file\.html>$/m);
 });
 
 test("memory lists and prunes the lessons of the checkout, without a configuration or a credential", async (t) => {
@@ -1500,8 +1517,8 @@ test("memory lists and prunes the lessons of the checkout, without a configurati
   assert.deepEqual(err, [MEMORY_USAGE, MEMORY_USAGE]);
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
-  assert.match(USAGE, /^ {2}memory list \[--tag <t>\] \[--json\] /m);
-  assert.match(USAGE, /^ {2}memory prune --older-than <days> \[--dry-run\] /m);
+  assert.match(usageOf("memory"), /^Usage: .* memory list \[--tag <t>\] \[--json\]$/m);
+  assert.match(usageOf("memory"), /^ {7}.* memory prune --older-than <days> \[--dry-run\]$/m);
 });
 
 /** Every file under a directory with its text, to show that a command wrote nothing. */
@@ -1622,7 +1639,7 @@ test("dashboard without a usable port prints its usage, exits as a usage error a
   assert.deepEqual(out, []);
   assert.deepEqual(server.calls, []);
   assert.equal(signals.listenerCount("SIGTERM"), 0);
-  assert.match(USAGE, /^ {2}dashboard --port <n> /m);
+  assert.match(usageOf("dashboard"), /^Usage: .* dashboard --port <1-65535>$/m);
 
   // The same with the server of node:http, which is never made either.
   const real = setup(t, { noConfig: true, env: {} });
@@ -1670,7 +1687,7 @@ test("completion prints the script of a shell and nothing else, without a config
   assert.deepEqual(out, []);
   assert.deepEqual(setups, []);
   assert.deepEqual(readdirSync(dir), []);
-  assert.match(USAGE, /^ {2}completion bash\|zsh /m);
+  assert.match(usageOf("completion"), /^Usage: .* completion bash\|zsh$/m);
 });
 
 /** One command line, the checkout it runs in and the exit code of the failure it shows. */
@@ -1777,20 +1794,195 @@ test("every command has the exit code of its main failure", async (t) => {
   }
 });
 
-test("anything but one known command prints the usage", async (t) => {
+test("a line without a command, or with arguments its command does not take, prints the usage", async (t) => {
   const { context, out, err } = setup(t);
 
-  for (const argv of [[], ["deploy"], ["constructor"], ["status", "extra"], ["help", "me"]]) {
+  for (const argv of [[], [""], ["status", "extra"], ["report", "help"]]) {
     assert.equal(await main(argv, context), EXIT_CODES.USAGE);
   }
-  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE, USAGE]);
+  assert.deepEqual(err, [USAGE, USAGE, USAGE, USAGE]);
   assert.deepEqual(out, []);
-  for (const flag of ["help", "--help", "-h"]) {
-    assert.equal(await main([flag], context), EXIT_CODES.OK);
+});
+
+test("help prints the usage of the program: every command with its summary, and --config with its default", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+
+  // A help word alone, or before another: the usage that was asked for is not an error.
+  const asked = [["help"], ["--help"], ["-h"], ["help", "help"], ["--help", "-h"], ["", "--help"]];
+  for (const argv of asked) {
+    assert.equal(await main(argv, context), EXIT_CODES.OK, argv.join(" "));
   }
-  assert.deepEqual(out, [USAGE, USAGE, USAGE]);
-  for (const command of ["start", "status", "report", "scout", "doctor", "history", "dashboard"]) {
-    assert.match(USAGE, new RegExp(`^ {2}${command} `, "m"));
+  assert.deepEqual(
+    out,
+    asked.map(() => USAGE),
+  );
+  assert.deepEqual(err, []);
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), []);
+
+  assert.equal(USAGE, programUsage(COMMAND_TABLE));
+  assert.match(USAGE, /^Usage: npm run nightshift -- <command> \[--config <path>\]\n/);
+  const lines = USAGE.split("\n");
+  for (const [name, command] of COMMAND_TABLE.commands) {
+    const line = lines.find((text) => text.startsWith(`  ${name} `));
+    assert.ok(line?.endsWith(`  ${command.summary}`), name);
+  }
+  assert.ok(
+    lines.includes(
+      `  --config <path>  the configuration file, for every command (default: ${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH})`,
+    ),
+  );
+  assert.ok(
+    lines.includes(
+      'Run "npm run nightshift -- help <command>" for the flags and an example of a command.',
+    ),
+  );
+});
+
+test("<command> --help and help <command> print the usage of every command, and run nothing of it", async (t) => {
+  // Without a configuration or a credential a command that ran would fail, and say so.
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+  const config = COMMAND_TABLE.globalOptions.map((option) => option.name);
+  assert.deepEqual(config, [CONFIG_FLAG]);
+
+  for (const [name, command] of COMMAND_TABLE.commands) {
+    for (const argv of [
+      [name, "--help"],
+      ["help", name],
+      [name, "-h"],
+      ["--help", name],
+    ]) {
+      assert.equal(await main(argv, context), EXIT_CODES.OK, argv.join(" "));
+    }
+    const [text = "", ...same] = out.splice(0);
+    assert.deepEqual(same, [text, text, text], name);
+    assert.equal(text, usageOf(name));
+
+    const lines = text.split("\n");
+    for (const form of command.synopsis) {
+      assert.ok(
+        lines.some((line) => line.endsWith(` npm run nightshift -- ${form}`)),
+        form,
+      );
+    }
+    assert.equal(lines[command.synopsis.length + 1], command.summary);
+    for (const option of command.options) {
+      const line = lines.find((flag) => flag.startsWith(`  ${option.name} `));
+      assert.ok(line?.endsWith(`  ${option.description}`), `${name} ${option.name}`);
+    }
+    assert.ok(lines.some((line) => line.startsWith(`  ${CONFIG_FLAG} <path>  `)));
+    assert.ok(
+      lines.some((line) =>
+        line.endsWith(`(default: ${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH})`),
+      ),
+    );
+    assert.equal(lines.filter((line) => line === "Example:").length, 1);
+    assert.deepEqual(lines.slice(-2), ["Example:", `  npm run nightshift -- ${command.example}`]);
+  }
+  assert.deepEqual(err, []);
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("a help flag anywhere after the name of a command prints its usage, whatever else the line holds", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+
+  for (const argv of [
+    ["start", DRY_RUN_FLAG, "--help"],
+    ["start", "--help", "extra"],
+    ["verify-log", "--help", "missing.jsonl"],
+    ["memory", "prune", "--older-than", "-h"],
+    ["status", CONFIG_FLAG, "night.json", "--help"],
+    [CONFIG_FLAG, "night.json", "help", "doctor", "extra"],
+  ]) {
+    const command = argv.find((word) => COMMAND_TABLE.commands.has(word)) ?? "";
+    assert.equal(await main(argv, context), EXIT_CODES.OK, argv.join(" "));
+    assert.deepEqual(out.splice(0), [usageOf(command)], argv.join(" "));
+  }
+  assert.deepEqual(err, []);
+
+  // Only a flag asks: after a command the word `help` is an argument like any other.
+  assert.equal(await main(["verify-log", "help"], context), EXIT_CODES.FAILURE);
+  assert.match(String(err.splice(0)[0]), /^Cannot read the run log /);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("a word that is not a command is answered on standard error, with the command it is close to", async (t) => {
+  const { context, out, err, setups } = setup(t);
+  const near = `unknown command: docter\nDid you mean "doctor"?\n${USAGE}`;
+
+  for (const argv of [["docter"], ["help", "docter"], ["docter", "--help"], ["docter", "x"]]) {
+    assert.equal(await main(argv, context), EXIT_CODES.USAGE, argv.join(" "));
+  }
+  assert.deepEqual(err.splice(0), [near, near, near, near]);
+  assert.deepEqual(near.split("\n").slice(0, 3), [
+    "unknown command: docter",
+    'Did you mean "doctor"?',
+    "Usage: npm run nightshift -- <command> [--config <path>]",
+  ]);
+
+  // One letter away or two is close, and the nearest command is the one named.
+  assert.equal(await main(["stat"], context), EXIT_CODES.USAGE);
+  assert.equal(await main(["statsu"], context), EXIT_CODES.USAGE);
+  assert.deepEqual(
+    err.splice(0).map((text) => text.split("\n")[1]),
+    ['Did you mean "start"?', 'Did you mean "status"?'],
+  );
+
+  // Far from every command, a word gets no suggestion: the usage follows it at once.
+  for (const word of ["xyzzy", "deploy", "constructor", "--verbose"]) {
+    assert.equal(await main([word], context), EXIT_CODES.USAGE, word);
+    assert.deepEqual(err.splice(0), [unknownAnswer(word)], word);
+  }
+  assert.equal(await main(["help", "me"], context), EXIT_CODES.USAGE);
+  assert.deepEqual(err, [unknownAnswer("me")]);
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+});
+
+test("every command of the table states its usage once: a summary, a synopsis, its flags and one example", () => {
+  const { commands, globalFlags, globalOptions } = COMMAND_TABLE;
+
+  for (const [name, command] of commands) {
+    assert.notEqual(command.summary.trim(), "", name);
+    assert.ok(command.synopsis.length > 0, name);
+    // Every form and the example are lines of this command.
+    for (const line of [...command.synopsis, command.example]) {
+      assert.ok(line === name || line.startsWith(`${name} `), `${name}: ${line}`);
+    }
+    // The flags are stated once: the ones the completion offers are the ones the usage explains.
+    assert.deepEqual(
+      command.options.map((option) => option.name),
+      command.flags,
+      name,
+    );
+    for (const option of command.options) {
+      const label = option.value === undefined ? option.name : `${option.name} ${option.value}`;
+      assert.ok(
+        command.synopsis.some((form) => form.includes(label)),
+        `${name} ${label}`,
+      );
+      assert.notEqual(option.description.trim(), "", `${name} ${option.name}`);
+    }
+  }
+  assert.deepEqual([...(commands.get("memory")?.flags ?? [])].sort(), [...MEMORY_FLAGS].sort());
+  assert.deepEqual(
+    globalOptions.map((option) => option.name),
+    globalFlags,
+  );
+  assert.equal(globalOptions[0]?.default, `${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH}`);
+
+  // The synopsis of a command is the usage it prints itself for a line that is wrong.
+  for (const [name, own] of [
+    ["verify-log", VERIFY_LOG_USAGE],
+    ["dashboard", DASHBOARD_USAGE],
+    ["timeline", TIMELINE_USAGE],
+    ["memory", MEMORY_USAGE],
+    ["completion", COMPLETION_USAGE],
+  ] as const) {
+    assert.ok(usageOf(name).startsWith(`${own}\n\n`), name);
   }
 });
 
@@ -1800,6 +1992,12 @@ test("the nightshift script runs a command as a process of its own", (t) => {
 
   const status = spawnSync(process.execPath, [CLI, "status"], { cwd: dir, env, encoding: "utf8" });
   const unknown = spawnSync(process.execPath, [CLI], { cwd: dir, env, encoding: "utf8" });
+  const typo = spawnSync(process.execPath, [CLI, "docter"], { cwd: dir, env, encoding: "utf8" });
+  const help = spawnSync(process.execPath, [CLI, "doctor", "--help"], {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  });
   const json = spawnSync(process.execPath, [CLI, "status", JSON_FLAG], {
     cwd: dir,
     env,
@@ -1821,4 +2019,12 @@ test("the nightshift script runs a command as a process of its own", (t) => {
   assert.equal(json.stdout, `${NO_RUN_JSON}\n`);
   assert.equal(unknown.status, EXIT_CODES.USAGE);
   assert.match(unknown.stderr, /^Usage: npm run nightshift -- <command>/);
+  // A word that is not a command: the answer is on standard error alone, with the usage code.
+  assert.equal(typo.status, EXIT_CODES.USAGE);
+  assert.equal(typo.stdout, "");
+  assert.equal(typo.stderr, `unknown command: docter\nDid you mean "doctor"?\n${USAGE}\n`);
+  // The usage of a command that was asked for: on standard output alone, and no check is run.
+  assert.equal(help.status, EXIT_CODES.OK, help.stderr);
+  assert.equal(help.stdout, `${usageOf("doctor")}\n`);
+  assert.equal(help.stderr, "");
 });
