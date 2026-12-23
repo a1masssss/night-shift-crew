@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Issue } from "../src/github.ts";
 import { Ledger } from "../src/ledger.ts";
-import type { ReportFacts } from "../src/report.ts";
+import { type ReportFacts, renderReportJson } from "../src/report.ts";
 import {
   measureQuality,
   type QualityApi,
@@ -182,6 +182,43 @@ test("the report is written from the ledger, the log, the backlog and SonarQube,
       { date: "2026-12-23", merged: 1, failed: 0, needsHuman: 1, narrated: true },
     ],
   ]);
+});
+
+test("the report is written as JSON beside the Markdown, from the same facts", async (t) => {
+  const { dir, reporter, ledger, log, narrated, published } = setup(t);
+  log.append("run.started");
+  ledger.record({
+    item: "sonar-1",
+    outcome: "merged",
+    title: "Remove the unused variable",
+    pr: "https://github.com/acme/app/pull/7",
+  });
+  ledger.record({ item: ITEM.id, outcome: "needs-human", reason: "Not green" });
+
+  const path = await reporter.write(RUN);
+
+  assert.deepEqual(readdirSync(join(dir, "reports")).sort(), ["2026-12-23.json", "2026-12-23.md"]);
+  const text = readFileSync(join(dir, "reports", "2026-12-23.json"), "utf8");
+  assert.equal(text, renderReportJson(narrated[0] as ReportFacts));
+  const json = JSON.parse(text);
+  assert.equal(json.date, "2026-12-23");
+  assert.deepEqual(
+    [json.headline.merged, json.headline.failed, json.headline.leftForAHuman],
+    [1, 0, 1],
+  );
+  assert.deepEqual(
+    json.items.map((item: { id: string; pr: string | null }) => [item.id, item.pr]),
+    [
+      ["sonar-1", "https://github.com/acme/app/pull/7"],
+      [ITEM.id, null],
+    ],
+  );
+  // The Markdown is the report that is published, and the path the Reporter answers with.
+  assert.deepEqual(published, [`Add the night shift report of 2026-12-23: ${path}`]);
+
+  // Written again, the file is replaced and nothing is left beside it.
+  await reporter.write(RUN);
+  assert.deepEqual(readdirSync(join(dir, "reports")).sort(), ["2026-12-23.json", "2026-12-23.md"]);
 });
 
 test("the report states what Tirion used from the result files of each item", async (t) => {

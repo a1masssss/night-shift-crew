@@ -191,6 +191,68 @@ It is the proof of an unattended run: a `heartbeat` every 60 seconds shows the p
 
 Every number, link and list in the report comes from the ledger, the run log and SonarQube. The Reporter agent writes only the short account of the night and the "what next" section, from those same facts; when the model cannot be reached the report is written without its words. With `REPORT_ISSUE=1` the report is also posted as an issue labelled `night-shift-report`, one per run.
 
+**Morning report as JSON.** `reports/<date>.json`, written beside the Markdown file every time, from the same facts, for dashboards and other programs. A report written again replaces it. The file is written in the crew's checkout; the Markdown file is the one the Reporter commits and pushes.
+
+```json
+{
+  "schemaVersion": 1,
+  "date": "2026-12-23",
+  "headline": {
+    "merged": 1,
+    "failed": 1,
+    "leftForAHuman": 0,
+    "hoursWorked": 8.5,
+    "timeOnItemsMs": 2227500,
+    "tirionUsageRuns": 3,
+    "tirionUsageInputTokens": 2050,
+    "tirionUsageOutputTokens": 405,
+    "tirionUsageResultFilesUnreadable": 0,
+    "restartsSurvived": 1,
+    "humanInputRequested": 0
+  },
+  "items": [
+    {
+      "id": "sonar-1",
+      "title": "Remove the unused variable",
+      "outcome": "merged",
+      "pr": "https://github.com/acme/app/pull/7",
+      "durationMs": 1680000,
+      "reason": null
+    },
+    {
+      "id": "dep-1",
+      "title": "dep-1",
+      "outcome": "failed",
+      "pr": null,
+      "durationMs": 547500,
+      "reason": "The gate step failed"
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | integer | Version of this shape, `1` today. It goes up when a key is renamed, removed or changes its meaning, and stays when a key is added: check it before reading the rest. Never `null`. |
+| `date` | string | The `<date>` of the file name, `YYYY-MM-DD`: the morning the run ends. Never `null`. |
+| `headline` | object | One number for each number of the Markdown headline. No key is ever `null`. |
+| `headline.merged`, `headline.failed`, `headline.leftForAHuman` | integer | Items that ended with that outcome. |
+| `headline.hoursWorked` | number | Hours a process of the run was alive, to one decimal. |
+| `headline.timeOnItemsMs` | integer | Sum of the `durationMs` of the items, in milliseconds. |
+| `headline.tirionUsageRuns`, `headline.tirionUsageInputTokens`, `headline.tirionUsageOutputTokens` | integer | Tirion runs of the shift and their tokens, summed over the items. |
+| `headline.tirionUsageResultFilesUnreadable` | integer | Result files that could not be read and are missing from those sums. |
+| `headline.restartsSurvived` | integer | `run.resumed` events in the run log. |
+| `headline.humanInputRequested` | integer | `human.input.requested` events; an unattended run has `0`. |
+| `items` | array | The items that finished in the run, in the order of the Markdown: merged, left for a human, failed. `[]` when there were none, never `null`. |
+| `items[].id` | string | The item's id. Never `null`. |
+| `items[].title` | string | The item's heading in the Markdown: its title, or its id when it has none. Never `null`. |
+| `items[].outcome` | string | `merged`, `failed` or `needs-human`, as in the ledger. Never `null`. |
+| `items[].pr` | string or `null` | URL of the pull request. `null` when none was opened. |
+| `items[].durationMs` | integer or `null` | Milliseconds from `item.started` to `item.finished`, without the time the process was down. `null` when the run log saw no finish of the item. |
+| `items[].reason` | string or `null` | Why the item failed or was left for a human, on one line. `null` for a merged item and when no reason was recorded. |
+
+Every key is always present, in the order above, and the same facts give the same bytes: two spaces of indent and a newline at the end.
+
 **State.** `.nightshift/` is git-ignored and holds what a restart needs:
 
 ```
@@ -230,7 +292,7 @@ src/
   ledger.ts            append-only ledger
   runlog.ts            JSONL run log and heartbeat
   memory.ts            the lessons kept across nights
-  report.ts            the facts and the Markdown of the morning report
+  report.ts            the facts, the Markdown and the JSON of the morning report
   reporter.ts          gathers the facts, writes, commits and posts the report
   roles/               planner, gatekeeper and reporter agent specs
   scout/               one file per work source
