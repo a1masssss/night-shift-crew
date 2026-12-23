@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { CONFIG_FLAG, splitConfigFlag } from "../src/cli-flags.ts";
 import {
+  CONFIG_ENV,
   ConfigError,
   checkConfig,
   DEFAULT_CONFIG_PATH,
@@ -10,11 +14,14 @@ import {
   loadConfig,
   parseConfig,
   readConfigFile,
+  resolveConfigPath,
   resolveEndTime,
+  resolveTargetPath,
   SECRET_ENV,
   SOURCE_NAMES,
 } from "../src/config.ts";
 import * as env from "../src/env.ts";
+import { tempDir } from "./helpers.ts";
 
 const minimal = {
   target: { repo: "octo/widgets" },
@@ -506,6 +513,167 @@ test("loadConfig explains a missing or malformed file", () => {
   assert.throws(() => loadConfig("custom.json", missing), /custom\.json does not exist/);
   assert.throws(() => loadConfig("custom.json", () => "{ nope"), /custom\.json is not valid JSON/);
   assert.throws(() => loadConfig("custom.json", denied), { code: "EACCES" });
+});
+
+// A working directory and two files that need not exist: the resolvers read no disk.
+const CWD = resolve("/srv/crew");
+const FLAG_FILE = resolve("/etc/nightshift/flag.json");
+const ENV_FILE = resolve("/etc/nightshift/variable.json");
+
+test("the configuration file is the one of the flag, then of the variable, then the default", () => {
+  const variable = { NIGHTSHIFT_CONFIG: ENV_FILE };
+
+  assert.equal(resolveConfigPath(FLAG_FILE, {}, CWD), FLAG_FILE);
+  assert.equal(resolveConfigPath(undefined, variable, CWD), ENV_FILE);
+  assert.equal(resolveConfigPath(FLAG_FILE, variable, CWD), FLAG_FILE);
+  assert.equal(resolveConfigPath(undefined, {}, CWD), join(CWD, "nightshift.config.json"));
+  assert.equal(resolveConfigPath(undefined, {}, CWD), join(CWD, DEFAULT_CONFIG_PATH));
+  assert.equal(CONFIG_ENV, "NIGHTSHIFT_CONFIG");
+  assert.equal(CONFIG_ENV, env.CONFIG_ENV);
+});
+
+test("a variable that is unset, empty or blank names no configuration file", () => {
+  for (const value of [undefined, "", "   ", "\t\n"]) {
+    assert.equal(
+      resolveConfigPath(undefined, { NIGHTSHIFT_CONFIG: value }, CWD),
+      join(CWD, DEFAULT_CONFIG_PATH),
+      JSON.stringify(value),
+    );
+  }
+  // The flag still wins over a blank variable.
+  assert.equal(resolveConfigPath(FLAG_FILE, { NIGHTSHIFT_CONFIG: " " }, CWD), FLAG_FILE);
+});
+
+test("a relative configuration file, of the flag or of the variable, is in the working directory", () => {
+  const variable = { NIGHTSHIFT_CONFIG: "../shared/night.json" };
+
+  assert.equal(resolveConfigPath("configs/night.json", {}, CWD), join(CWD, "configs/night.json"));
+  assert.equal(resolveConfigPath(undefined, variable, CWD), resolve("/srv/shared/night.json"));
+  assert.equal(
+    resolveConfigPath("./night.json", variable, resolve("/srv/other")),
+    resolve("/srv/other/night.json"),
+  );
+  // The same value in another working directory is another file: the directory is the one given.
+  assert.notEqual(
+    resolveConfigPath("configs/night.json", {}, resolve("/srv/other")),
+    resolveConfigPath("configs/night.json", {}, CWD),
+  );
+});
+
+test("--config and its path are taken out of the arguments, wherever they stand", () => {
+  assert.equal(CONFIG_FLAG, "--config");
+  assert.deepEqual(splitConfigFlag([]), { args: [], path: undefined });
+  assert.deepEqual(splitConfigFlag(["start", "--dry-run"]), {
+    args: ["start", "--dry-run"],
+    path: undefined,
+  });
+  assert.deepEqual(splitConfigFlag(["doctor", "--config", "night.json"]), {
+    args: ["doctor"],
+    path: "night.json",
+  });
+  assert.deepEqual(splitConfigFlag(["start", "--config", "/etc/night.json", "--dry-run"]), {
+    args: ["start", "--dry-run"],
+    path: "/etc/night.json",
+  });
+  assert.deepEqual(splitConfigFlag(["--config", "night.json", "memory", "list", "--json"]), {
+    args: ["memory", "list", "--json"],
+    path: "night.json",
+  });
+});
+
+test("--config without a path, or given twice, is no command line", () => {
+  const refused = [
+    ["start", "--config"],
+    ["--config"],
+    ["start", "--config", ""],
+    ["start", "--config", "  "],
+    ["start", "--config", "--dry-run"],
+    ["--config", "-h"],
+    ["start", "--config", "a.json", "--config", "b.json"],
+    ["start", "--config", "a.json", "--config"],
+    ["start", "--config=a.json", "--config"],
+  ];
+
+  for (const argv of refused) assert.equal(splitConfigFlag(argv), undefined, argv.join(" "));
+  // Only the form with a space is the flag, as for the flags of the commands.
+  assert.deepEqual(splitConfigFlag(["start", "--config=a.json"]), {
+    args: ["start", "--config=a.json"],
+    path: undefined,
+  });
+});
+
+test("a relative target.path is in the directory of the configuration file, not the working one", (t) => {
+  const root = tempDir(t);
+  const cwd = join(root, "crew");
+  const configDir = join(root, "settings", "night");
+  mkdirSync(cwd);
+  mkdirSync(configDir, { recursive: true });
+  const file = join(configDir, "night.json");
+  const target = { repo: "octo/widgets", path: "../repo" };
+  writeFileSync(file, JSON.stringify({ ...minimal, target }));
+
+  const config = loadConfig(resolveConfigPath(file, {}, cwd));
+
+  assert.equal(config.target.path, join(root, "settings", "repo"));
+  assert.notEqual(config.target.path, resolve(cwd, "../repo"));
+  assert.equal(config.target.repo, "octo/widgets");
+  // The same file named by the variable, relative to the working directory.
+  const variable = { NIGHTSHIFT_CONFIG: "../settings/night/night.json" };
+  assert.deepEqual(loadConfig(resolveConfigPath(undefined, variable, cwd)), config);
+  assert.equal(resolveTargetPath(configDir, "../repo"), join(root, "settings", "repo"));
+  assert.equal(resolveTargetPath(configDir, "checkout"), join(configDir, "checkout"));
+  assert.equal(resolveTargetPath(configDir, "."), configDir);
+});
+
+test("an absolute target.path is the checkout, wherever the configuration file is", () => {
+  const checkout = resolve("/srv/widgets");
+  const read = () =>
+    JSON.stringify({ ...minimal, target: { repo: "octo/widgets", path: checkout } });
+
+  assert.equal(resolveTargetPath(resolve("/etc/nightshift"), checkout), checkout);
+  assert.equal(resolveTargetPath(CWD, checkout), checkout);
+  assert.equal(loadConfig(FLAG_FILE, read).target.path, checkout);
+  assert.equal(loadConfig(resolveConfigPath(undefined, {}, CWD), read).target.path, checkout);
+});
+
+test("the default file in the working directory resolves target.path as before: against it", () => {
+  const paths: string[] = [];
+  const fileWith = (path?: string) => (file: string) => {
+    paths.push(file);
+    return JSON.stringify({
+      ...minimal,
+      target: { repo: "octo/widgets", ...(path ? { path } : {}) },
+    });
+  };
+  const file = resolveConfigPath(undefined, {}, CWD);
+
+  assert.equal(loadConfig(file, fileWith("../repo")).target.path, resolve(CWD, "../repo"));
+  assert.equal(loadConfig(file, fileWith("checkout")).target.path, join(CWD, "checkout"));
+  // Without a path the checkout is the directory itself.
+  assert.equal(loadConfig(file, fileWith()).target.path, CWD);
+  assert.deepEqual(paths, [file, file, file]);
+});
+
+test("a configuration file named by the flag or the variable that is missing is an error naming it", (t) => {
+  const cwd = tempDir(t);
+  // The default file is there and valid: it is not what a missing file falls back to.
+  writeFileSync(join(cwd, DEFAULT_CONFIG_PATH), JSON.stringify(minimal));
+  const missing = join(cwd, "configs", "missing.json");
+  const named = [
+    resolveConfigPath("configs/missing.json", {}, cwd),
+    resolveConfigPath(undefined, { NIGHTSHIFT_CONFIG: "configs/missing.json" }, cwd),
+    resolveConfigPath(missing, {}, cwd),
+  ];
+
+  for (const path of named) {
+    assert.equal(path, missing);
+    assert.throws(() => loadConfig(path), {
+      name: "ConfigError",
+      problems: [`${missing} does not exist`],
+    });
+    assert.throws(() => readConfigFile(path), { problems: [`${missing} does not exist`] });
+  }
+  assert.equal(loadConfig(resolveConfigPath(undefined, {}, cwd)).target.path, cwd);
 });
 
 test("the repository's own nightshift.config.json is valid", () => {

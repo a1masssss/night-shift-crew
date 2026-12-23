@@ -147,11 +147,23 @@ Repo conventions are recorded after a merge: the Gatekeeper agent is asked once 
 
 Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
 
+The configuration file is found in this order, and the first that names one wins:
+
+1. `--config <path>`, a flag every command takes.
+2. `NIGHTSHIFT_CONFIG`, an optional environment variable that is not a secret. Unset, empty or only blank space, it names no file.
+3. `nightshift.config.json` in the working directory.
+
+A relative path of the flag or of the variable is resolved against the working directory. A file named by the flag or the variable that does not exist is an error that names its path, with a non-zero exit code: the default file is never read in its place.
+
+A relative `target.path` is resolved against the directory of the configuration file that was loaded, and an absolute one is used as it is. With the default file that directory is the working directory. Only `target.path` follows the configuration file: `.nightshift/`, `runs/` and `reports/` stay in the working directory.
+
 Optional: `NOTIFY_WEBHOOK_URL`, the webhook of the notifications. It is not one of the credentials `doctor` checks.
 
 ## CLI
 
-`npm run nightshift -- <command>`:
+`npm run nightshift -- <command> [--config <path>]`:
+
+Every command takes `--config <path>`, before or after its name and beside its own flags; see Configuration for the file it names. It is parsed once, before the command is chosen, so a command that reads no configuration takes it too and does not open the file. Only the form with a space is the flag. `--config` without a path after it (the end of the line, a blank argument or another flag) or given twice prints the usage on standard error and exits with 2. A command that reads the configuration exits with 78 for a named file that does not exist; for `doctor` it is a failed check, like any unusable configuration.
 
 - `start`: run the supervisor until the end time. With `--dry-run`: scan the backlog, print the items it would take in order, each with its source and priority, and exit 0 without calling the model or Tirion and without writing the ledger or a run log.
 - `status`: current item, step, counts, last heartbeat. With `--json`: one JSON object with the run id, end time, current item and step, counts by outcome and last heartbeat time.

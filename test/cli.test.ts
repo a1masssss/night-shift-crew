@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CheckpointStore } from "../src/checkpoint.ts";
 import {
   type CliContext,
+  CONFIG_FLAG,
   DRY_RUN_FLAG,
   EXIT_CONFIG,
   EXIT_FAILED,
@@ -1194,6 +1195,131 @@ test("config without a configuration file, or with one that is not JSON, exits w
   assert.equal(await main(["config"], folder.context), EXIT_FAILED);
   assert.match(String(folder.err[0]), /^nightshift config failed: /);
   assert.deepEqual(folder.out, []);
+});
+
+/** A second configuration file, outside the checkout, for another repository and a relative path. */
+function otherConfig(t: TestContext): { readonly file: string; readonly checkout: string } {
+  const root = tempDir(t);
+  const configDir = join(root, "settings", "night");
+  mkdirSync(configDir, { recursive: true });
+  const file = join(configDir, "night.json");
+  const config = {
+    target: { repo: "other/app", path: "../repo" },
+    sonar: { projectKey: "other_app" },
+    sources: ["todo"],
+  };
+  writeFileSync(file, JSON.stringify(config));
+  return { file, checkout: join(root, "settings", "repo") };
+}
+
+test("a command run with --config reads that file, and its target.path is beside it", async (t) => {
+  const other = otherConfig(t);
+  const { context, out, err, dir, setups } = setup(t);
+
+  assert.equal(await main(["config", CONFIG_FLAG, other.file], context), EXIT_OK);
+
+  assert.ok(out.includes("target.repo = other/app (file)"));
+  assert.ok(out.includes("target.path = ../repo (file)"));
+  assert.deepEqual(err, []);
+
+  // The flag may stand before the command, and beside the flags of the command.
+  assert.equal(await main([CONFIG_FLAG, other.file, "config", JSON_FLAG], context), EXIT_OK);
+  assert.deepEqual(JSON.parse(String(out.at(-1))).values["sonar.projectKey"], {
+    value: "other_app",
+    source: "file",
+  });
+
+  assert.equal(await main(["start", CONFIG_FLAG, other.file], context), EXIT_OK);
+
+  // The crew got the settings of that file; its state stays in the working directory.
+  assert.equal(setups.length, 1);
+  assert.equal(setups[0]?.config.target.repo, "other/app");
+  assert.equal(setups[0]?.config.target.path, other.checkout);
+  assert.equal(setups[0]?.stateDir, join(dir, ".nightshift"));
+  assert.equal(setups[0]?.runsDir, join(dir, "runs"));
+  assert.match(USAGE, /^ {2}--config <path> /m);
+});
+
+test("a command run without --config reads the file NIGHTSHIFT_CONFIG names, and the flag wins", async (t) => {
+  const other = otherConfig(t);
+  const env = { ...ENV, NIGHTSHIFT_CONFIG: other.file };
+  const { context, out, err, dir, setups } = setup(t, { env });
+
+  assert.equal(await main(["config"], context), EXIT_OK);
+
+  assert.ok(out.includes("target.repo = other/app (file)"));
+  assert.deepEqual(err, []);
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  assert.equal(setups[0]?.config.target.repo, "other/app");
+  assert.equal(setups[0]?.config.target.path, other.checkout);
+
+  // With both, the flag: a relative one is in the working directory, where the default file is.
+  out.length = 0;
+  assert.equal(await main(["config", CONFIG_FLAG, "nightshift.config.json"], context), EXIT_OK);
+  assert.ok(out.includes("target.repo = acme/app (file)"));
+
+  // A blank variable names no file: the default one in the working directory is read.
+  const blank = setup(t, { env: { ...ENV, NIGHTSHIFT_CONFIG: "  " } });
+  assert.equal(await main(["start"], blank.context), EXIT_OK);
+  assert.equal(blank.setups[0]?.config.target.repo, "acme/app");
+  assert.equal(blank.setups[0]?.config.target.path, blank.dir);
+  assert.notEqual(blank.dir, dir);
+});
+
+test("a configuration file that is named and missing is an error naming it, never the default", async (t) => {
+  const ready = readyMachine();
+  const { context, out, err, dir, setups } = setup(t, { context: ready.context });
+  const missing = join(dir, "configs", "missing.json");
+
+  assert.equal(await main(["start", CONFIG_FLAG, "configs/missing.json"], context), EXIT_CONFIG);
+  assert.equal(await main(["config", CONFIG_FLAG, missing], context), EXIT_CONFIG);
+
+  assert.deepEqual(err, [
+    `Invalid configuration:\n- ${missing} does not exist`,
+    `${missing} does not exist`,
+  ]);
+  assert.deepEqual(setups, []);
+
+  // The same for the variable.
+  const named = setup(t, { env: { ...ENV, NIGHTSHIFT_CONFIG: missing } });
+  assert.equal(await main(["scout"], named.context), EXIT_CONFIG);
+  assert.deepEqual(named.err, [`Invalid configuration:\n- ${missing} does not exist`]);
+
+  // For `doctor` it is a failed check, as an unusable configuration is, and it is named too.
+  out.length = 0;
+  err.length = 0;
+  assert.equal(await main(["doctor", CONFIG_FLAG, missing], context), EXIT_FAILED);
+  assert.deepEqual(err, [`Invalid configuration:\n- ${missing} does not exist`]);
+  assert.equal(out.at(-1), "clean checkout: configuration not usable");
+  mkdirSync(missing, { recursive: true });
+  assert.equal(await main(["doctor", CONFIG_FLAG, missing], context), EXIT_FAILED);
+  assert.equal(err.at(-1), `${join("configs", "missing.json")} cannot be read`);
+});
+
+test("--config without a path is a usage error, for every command", async (t) => {
+  const { context, out, err, setups } = setup(t);
+
+  for (const command of ["start", "status", "doctor", "config", "memory"]) {
+    assert.equal(await main([command, CONFIG_FLAG], context), EXIT_USAGE, command);
+  }
+  assert.equal(await main([CONFIG_FLAG], context), EXIT_USAGE);
+  assert.equal(await main(["start", CONFIG_FLAG, DRY_RUN_FLAG], context), EXIT_USAGE);
+  assert.equal(await main(["status", CONFIG_FLAG, "a", CONFIG_FLAG, "b"], context), EXIT_USAGE);
+
+  assert.deepEqual(
+    err,
+    Array.from({ length: 8 }, () => USAGE),
+  );
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+
+  // A command that reads no configuration takes the flag all the same, and help is still help.
+  assert.equal(await main(["status", CONFIG_FLAG, "night.json", JSON_FLAG], context), EXIT_OK);
+  assert.equal(JSON.parse(String(out[0])).runId, null);
+  assert.equal(await main(["--help", CONFIG_FLAG, "night.json"], context), EXIT_OK);
+  assert.equal(out[1], USAGE);
 });
 
 test("history lists the runs that have a log under runs/, as lines or with --json as an array", async (t) => {

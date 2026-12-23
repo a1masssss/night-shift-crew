@@ -84,6 +84,13 @@ npm run nightshift -- memory prune --older-than 90   # remove the lessons older 
 
 `status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
 
+Every command takes `--config <path>` to read another configuration file than `nightshift.config.json` in the working directory, and the `NIGHTSHIFT_CONFIG` environment variable names one too; the flag wins over the variable. A relative path of either is resolved against the working directory, and a named file that does not exist is an error, not a fallback to the default. A relative `target.path` is resolved against the directory of the configuration file; `.nightshift/`, `runs/` and `reports/` stay in the working directory.
+
+```sh
+npm run nightshift -- doctor --config /etc/nightshift/widgets.json
+NIGHTSHIFT_CONFIG=configs/widgets.json npm run nightshift -- start
+```
+
 `start --dry-run` scans the backlog once and prints one numbered line for each item `start` would take, in the order it would take them, with the item's source and priority. It needs the same credentials as `start`, but it only reads: no model, no Tirion, no pull request, and nothing written to the ledger or a run log.
 
 `doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.

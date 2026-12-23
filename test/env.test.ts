@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CONFIG_ENV,
   DEFAULT_OMEGA_MODEL,
   type Env,
   EnvError,
@@ -27,6 +28,7 @@ const COMPLETE: EnvSource = {
   OMEGA_MODEL: "anthropic:other",
   REPORT_ISSUE: "1",
   NOTIFY_WEBHOOK_URL: WEBHOOK,
+  NIGHTSHIFT_CONFIG: "/etc/nightshift/night.json",
   PATH: "/usr/bin:/opt/bin",
   UNRELATED: "x",
 };
@@ -56,6 +58,7 @@ test("a complete environment is returned as one typed object", () => {
     model: "anthropic:other",
     reportIssue: true,
     notifyWebhookUrl: WEBHOOK,
+    configPath: "/etc/nightshift/night.json",
     path: "/usr/bin:/opt/bin",
   };
 
@@ -91,6 +94,19 @@ test("the webhook is read without the space around it, and a blank one is off", 
   // Optional: not one of the credentials `loadEnv` and `doctor` ask for.
   assert.equal(NOTIFY_WEBHOOK_ENV, "NOTIFY_WEBHOOK_URL");
   assert.deepEqual(REQUIRED, ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "SONARQUBE_TOKEN"]);
+});
+
+test("the configuration file is read without the space around it, and a blank one names none", () => {
+  const pathOf = (value: string | undefined) =>
+    pickEnv({ NIGHTSHIFT_CONFIG: value }, ["configPath"]).configPath;
+
+  assert.equal(pathOf("configs/night.json"), "configs/night.json");
+  assert.equal(pathOf(" /etc/nightshift/night.json\n"), "/etc/nightshift/night.json");
+  for (const blank of [undefined, "", "   ", "\t\n"]) assert.equal(pathOf(blank), undefined);
+  // Optional and no secret: it is not one of the credentials.
+  assert.equal(CONFIG_ENV, "NIGHTSHIFT_CONFIG");
+  assert.equal((REQUIRED as readonly string[]).includes(CONFIG_ENV), false);
+  assert.equal(loadEnv(CREDENTIALS).configPath, undefined);
 });
 
 test("each required variable that is unset or empty is the one the error names", () => {
@@ -144,6 +160,7 @@ test("inspectEnv reports the problems without throwing, and keeps what can be us
     model: DEFAULT_OMEGA_MODEL,
     reportIssue: false,
     notifyWebhookUrl: undefined,
+    configPath: undefined,
     path: "/opt/bin",
   });
 });

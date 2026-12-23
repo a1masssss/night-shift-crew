@@ -20,6 +20,9 @@ export const SECRET_ENV = {
  */
 export const NOTIFY_WEBHOOK_ENV = "NOTIFY_WEBHOOK_URL";
 
+/** The variable that names the configuration file when `--config` does not. It is not a secret. */
+export const CONFIG_ENV = "NIGHTSHIFT_CONFIG";
+
 /** Omega's own default Anthropic model string in 1.9.0 (`OMEGA_DEFAULT_BUILDER_MODEL`). */
 export const DEFAULT_OMEGA_MODEL = "anthropic:claude-sonnet-5-5";
 
@@ -37,6 +40,8 @@ export interface Env {
   readonly reportIssue: boolean;
   /** The webhook URL, or undefined when the variable is unset or blank: no notification is sent. */
   readonly notifyWebhookUrl: string | undefined;
+  /** The configuration file `NIGHTSHIFT_CONFIG` names, or undefined when it is unset or blank. */
+  readonly configPath: string | undefined;
   /** The directories programs are looked up in, from `PATH`; empty when it is unset. */
   readonly path: string;
 }
@@ -92,6 +97,7 @@ const SPECS: { readonly [K in EnvKey]: Spec<Env[K]> } = {
   model: { name: "OMEGA_MODEL", parse: (raw) => raw || DEFAULT_OMEGA_MODEL },
   reportIssue: { name: "REPORT_ISSUE", parse: (raw) => raw === "1" },
   notifyWebhookUrl: { name: NOTIFY_WEBHOOK_ENV, parse: (raw) => raw.trim() || undefined },
+  configPath: { name: CONFIG_ENV, parse: (raw) => raw.trim() || undefined },
   path: { name: "PATH", parse: (raw) => raw },
 };
 
