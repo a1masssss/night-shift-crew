@@ -80,6 +80,7 @@ npm run nightshift -- dashboard --port 8080   # serve the run status as a page o
 npm run nightshift -- timeline runs/<run-id>.jsonl --out timeline.html   # write a run log as one HTML timeline page
 npm run nightshift -- memory list   # list the lessons the crew keeps (--tag <t>: one tag; --json: as one JSON array)
 npm run nightshift -- memory prune --older-than 90   # remove the lessons older than 90 days (--dry-run: only print them)
+npm run --silent nightshift -- completion bash   # print the completion script of bash, or of zsh
 ```
 
 `status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
@@ -104,6 +105,16 @@ NIGHTSHIFT_CONFIG=configs/widgets.json npm run nightshift -- start
 `timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it writes nothing and exits with 2, printing the usage, when the log or `--out` is not named, and with 1 when the log cannot be read.
 
 `memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 2, printing the usage, when the subcommand or a flag is wrong.
+
+`completion bash` and `completion zsh` print a completion script for that shell and do nothing else: nothing is installed, and no credential, configuration or network is needed. Both scripts are written from the command table the CLI parses with, so they have every command and every flag. They complete a command named `nightshift`, so give `npm run` that name with a shell function, then source the script; `--silent` keeps the banner of `npm run` out of it:
+
+```sh
+nightshift() { npm run --silent nightshift -- "$@"; }
+source <(npm run --silent nightshift -- completion bash)   # bash
+source <(npm run --silent nightshift -- completion zsh)    # zsh, after compinit
+```
+
+`nightshift <Tab>` then offers the commands, and `nightshift start --<Tab>` the flags of `start` and `--config`. A flag is offered to a word that starts with `-`; a value of a flag and any other argument are left to the shell's completion of files. Without a shell, or with one that is not `bash` or `zsh`, the command prints its usage on standard error and exits with 2.
 
 ### Status for other tools
 
@@ -258,7 +269,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard` and `timeline` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard` and `timeline` and `completion` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ### Exit codes
 
