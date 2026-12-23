@@ -1,0 +1,69 @@
+import { helper } from "./helper.ts";
+
+/** Sorts the list. */
+export function sorted(list: number[]): number[] {
+  return [...list].sort(helper);
+}
+
+export function reversed(list: number[]): number[] {
+  return [...list].reverse();
+}
+
+// A line comment is no doc comment.
+export async function load(path: string): Promise<string> {
+  return path;
+}
+
+/* A plain block comment is none either. */
+export function* walk(): Generator<number> {
+  yield 1;
+}
+
+/**
+ * A doc comment of several lines,
+ * with a blank line below it.
+ */
+
+export class List {}
+
+export abstract class Shape {}
+
+/** */
+export interface Options {
+  readonly limit: number;
+}
+
+export interface Result {
+  readonly items: number[];
+}
+
+/** The order of a sort. */
+export type Order = "up" | "down";
+
+export type Pair<T> = [T, T];
+
+export type Table<
+  K extends string,
+> = Record<K, number>;
+
+/** The first signature documents every overload. */
+export function pick(value: string): string;
+export function pick(value: number): number;
+export function pick(value: unknown): unknown {
+  return value;
+}
+
+export function parse(value: string): string;
+export function parse(value: number): number;
+export function parse(value: unknown): unknown {
+  return value;
+}
+
+/*
+export function commentedOut(): void {}
+export class Gone {}
+*/
+
+export const LIMIT = 50;
+
+export default class Main {}

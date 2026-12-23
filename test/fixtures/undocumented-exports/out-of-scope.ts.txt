@@ -1,0 +1,35 @@
+import { readFileSync } from "node:fs";
+
+export const LIMIT = 50;
+export const read = (path: string): string => readFileSync(path, "utf8");
+export const sum = function sum(a: number, b: number): number {
+  return a + b;
+};
+export let counter = 0;
+export enum Color {
+  Red,
+}
+export const enum Flag {
+  On,
+}
+export { readFileSync };
+export { readFileSync as reader } from "node:fs";
+export * from "node:path";
+export * as paths from "node:path";
+export type { Stats } from "node:fs";
+export type * from "node:os";
+export default function () {
+  return LIMIT;
+}
+
+function local(): void {}
+class Hidden {}
+interface Internal {}
+type Alias = string;
+
+export namespace space {
+  export function inside(): void {}
+  export class Inner {}
+  export interface Shape {}
+  export type Name = string;
+}

@@ -78,7 +78,7 @@ export interface LongFilesSourceOptions {
  * The source files below the checkout's `src/`, as paths in the repository, in the order of
  * those paths. `node_modules` is not entered, and a checkout without `src/` has no source file.
  */
-async function sourceFiles(root: string, files: RepoFiles): Promise<string[]> {
+export async function sourceFiles(root: string, files: RepoFiles): Promise<string[]> {
   try {
     return await filesBelow(root, join(root, SOURCE_DIR), files, {
       yields: isSourceFile,

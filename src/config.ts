@@ -20,6 +20,7 @@ export const SOURCE_NAMES = [
   "skipped-tests",
   "dependencies",
   "long-files",
+  "undocumented-exports",
 ] as const;
 
 export type SourceName = (typeof SOURCE_NAMES)[number];

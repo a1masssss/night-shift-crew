@@ -1,0 +1,41 @@
+/** Sorts the list. */
+export function sorted(list: number[]): number[] {
+  return [...list].sort();
+}
+
+/**
+ * Reads the text at a path.
+ *
+ * @param path where the text is
+ */
+export async function load(path: string): Promise<string> {
+  return path;
+}
+
+/** Yields the numbers from 1. */
+export function* walk(): Generator<number> {
+  yield 1;
+}
+
+/** A list of numbers. */
+export class List {}
+
+/** What every shape has. */
+export abstract class Shape {}
+
+/** The options of a sort. */
+export interface Options {
+  readonly limit: number;
+}
+
+/** The order of a sort. */
+export type Order = "up" | "down";
+
+/** Two of a kind. */
+export type Pair<T> = [T, T];
+
+/** The entry point. */
+export default function main(): void {}
+
+// Out of scope, so it needs no doc comment to keep the file clean.
+export const LIMIT = 50;
