@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!runs", "!reports", "!**/*.md"]
+    "includes": ["**", "!runs", "!reports", "!docs/build-log", "!**/*.md"]
   },
   "formatter": {
     "indentStyle": "space",
