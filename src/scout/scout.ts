@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   AgentWorkflowRunner,
   type AgentWorkflowRunOutput,
@@ -9,22 +10,24 @@ import {
   tool,
   toolStep,
 } from "@future-agi/omega-core";
-import type {
-  NightshiftConfig,
-  ReadTextFile,
-  Secrets,
-  SourceName,
-  SourceWeights,
+import {
+  type NightshiftConfig,
+  type ReadTextFile,
+  type Secrets,
+  type SourceName,
+  type SourceWeights,
+  STATE_DIR,
 } from "../config.ts";
 import { GitHubClient } from "../github.ts";
 import { asRecord, asRecords, asString, type Fetch, type Sleep } from "../http.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson, itemToJson } from "../item.ts";
 import { SonarClient } from "../sonar.ts";
-import type { RunCommand } from "../worktree.ts";
+import { type RunCommand, worktreesDirOf } from "../worktree.ts";
 import { coverageSource } from "./coverage.ts";
 import { dependenciesSource } from "./dependencies.ts";
 import { githubCiSource } from "./github-ci.ts";
 import { githubIssuesSource } from "./github-issues.ts";
+import { type RepoFiles, skippedTestsSource } from "./skipped-tests.ts";
 import { sonarSource } from "./sonar.ts";
 import type { WorkSource } from "./source.ts";
 import { todoSource } from "./todo.ts";
@@ -217,6 +220,8 @@ export interface ScoutSetup {
   readonly sleep?: Sleep;
   /** Reads the coverage report; tests pass a fake. */
   readonly readText?: ReadTextFile;
+  /** Lists the checkout and reads its test files; tests pass a fake. */
+  readonly files?: RepoFiles;
 }
 
 function httpOptions(setup: ScoutSetup) {
@@ -252,6 +257,13 @@ const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
       ...(setup.readText ? { readText: setup.readText } : {}),
     }),
   todo: (setup) => todoSource({ repoPath: setup.config.target.path, run: setup.run }),
+  "skipped-tests": (setup) =>
+    skippedTestsSource({
+      repoPath: setup.config.target.path,
+      // Where the crew keeps its worktrees of this checkout, as `createCrew` places them.
+      worktreesDir: worktreesDirOf(join(setup.config.target.path, STATE_DIR)),
+      ...(setup.files ? { files: setup.files } : {}),
+    }),
   dependencies: (setup) =>
     dependenciesSource({ repoPath: setup.config.target.path, run: setup.run }),
 };
