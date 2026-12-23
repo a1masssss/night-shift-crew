@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import {
   DRY_RUN_FLAG,
   EXIT_CONFIG,
   EXIT_FAILED,
+  EXIT_LOCKED,
   EXIT_OK,
   EXIT_USAGE,
   JSON_FLAG,
@@ -320,6 +321,186 @@ test("start takes no item while .nightshift/PAUSE is there, and carries on once 
     "backlog.scanned",
     "item.started",
   ]);
+});
+
+const SUPERVISOR_PID = 4242;
+const HOLDER_PID = 1717;
+const HOLDER_LOCK = `{"pid":${HOLDER_PID},"startedAt":"2026-12-22T19:00:00.000Z"}\n`;
+
+/** The lock file of a checkout, and a lock an earlier supervisor left in it. */
+function lockIn(dir: string) {
+  const path = join(dir, ".nightshift", "supervisor.lock");
+  const leave = (text: string) => {
+    mkdirSync(join(dir, ".nightshift"), { recursive: true });
+    writeFileSync(path, text);
+  };
+  return { path, leave };
+}
+
+test("start holds .nightshift/supervisor.lock while it works and removes it at the end", async (t) => {
+  const seen: string[] = [];
+  const fixture = setup(t, {
+    play: () => {
+      seen.push(readFileSync(lock.path, "utf8"));
+      return "merged";
+    },
+    context: { pid: SUPERVISOR_PID, isAlive: () => true },
+  });
+  const lock = lockIn(fixture.dir);
+  const startedAt = fixture.now().toISOString();
+
+  assert.equal(await main(["start"], fixture.context), EXIT_OK);
+
+  assert.deepEqual(seen, [`{"pid":${SUPERVISOR_PID},"startedAt":"${startedAt}"}\n`]);
+  assert.equal(existsSync(lock.path), false);
+  assert.ok(!fixture.events(String(fixture.store.load()?.runId)).includes("lock.recovered"));
+  assert.deepEqual(fixture.err, []);
+});
+
+test("start with the pid of this process and the process check of production takes the lock", async (t) => {
+  const seen: string[] = [];
+  const fixture = setup(t, {
+    play: () => {
+      seen.push(readFileSync(lock.path, "utf8"));
+      return "merged";
+    },
+  });
+  const lock = lockIn(fixture.dir);
+  // A lock with the pid of this very process is stale: it cannot be another live supervisor.
+  lock.leave(`{"pid":${process.pid},"startedAt":"2026-12-22T19:00:00.000Z"}\n`);
+
+  assert.equal(await main(["start"], fixture.context), EXIT_OK);
+
+  assert.equal(JSON.parse(String(seen[0])).pid, process.pid);
+  assert.equal(existsSync(lock.path), false);
+});
+
+test("start beside a live supervisor exits 75 and touches neither its lock nor the ledger", async (t) => {
+  const asked: number[] = [];
+  const fixture = setup(t, {
+    context: {
+      pid: SUPERVISOR_PID,
+      isAlive: (pid) => {
+        asked.push(pid);
+        return true;
+      },
+    },
+  });
+  const { context, out, err, dir } = fixture;
+  const lock = lockIn(dir);
+  lock.leave(HOLDER_LOCK);
+
+  assert.equal(await main(["start"], context), EXIT_LOCKED);
+
+  assert.equal(EXIT_LOCKED, 75);
+  assert.deepEqual(asked, [HOLDER_PID]);
+  assert.equal(err.length, 1);
+  assert.ok(String(err[0]).includes(`pid ${HOLDER_PID}`));
+  assert.ok(String(err[0]).includes("2026-12-22T19:00:00.000Z"));
+  assert.ok(String(err[0]).includes(lock.path));
+  assert.deepEqual(out, []);
+  // The lock is the holder's, byte for byte, and nothing else was written: no run, no ledger, no log.
+  assert.equal(readFileSync(lock.path, "utf8"), HOLDER_LOCK);
+  assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["supervisor.lock"]);
+  assert.deepEqual(readdirSync(dir).sort(), [".nightshift", "nightshift.config.json"]);
+  assert.deepEqual(fixture.setups, []);
+  assert.equal(fixture.signals.listenerCount("SIGTERM"), 0);
+  assert.deepEqual(fixture.exits, []);
+});
+
+test("start with a lock file that cannot be read exits 75 and leaves the file alone", async (t) => {
+  const fixture = setup(t, { context: { pid: SUPERVISOR_PID, isAlive: () => false } });
+  const { context, err, dir } = fixture;
+  const lock = lockIn(dir);
+  lock.leave("not a lock");
+
+  assert.equal(await main(["start"], context), EXIT_LOCKED);
+
+  assert.equal(err.length, 1);
+  assert.ok(String(err[0]).includes(lock.path));
+  assert.match(String(err[0]), /delete the file by hand/);
+  assert.equal(readFileSync(lock.path, "utf8"), "not a lock");
+  assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["supervisor.lock"]);
+  assert.deepEqual(fixture.setups, []);
+});
+
+test("start takes over the lock of a dead supervisor and logs lock.recovered once", async (t) => {
+  const seen: string[] = [];
+  const fixture = setup(t, {
+    play: () => {
+      seen.push(readFileSync(lock.path, "utf8"));
+      return "merged";
+    },
+    context: { pid: SUPERVISOR_PID, isAlive: () => false },
+  });
+  const { context, store, dir, setTime } = fixture;
+  const lock = lockIn(dir);
+  // The dead supervisor left a run past its end time: this process closes it and starts another.
+  const stale = openRun(store, "07:00", new Date(EVENING)).state;
+  setTime(EVENING + 24 * HOUR);
+  const startedAt = fixture.now().toISOString();
+  lock.leave(HOLDER_LOCK);
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  const logged = readRunLog(join(dir, "runs", `${stale.runId}.jsonl`));
+  assert.deepEqual(
+    logged.map((entry) => entry.event),
+    ["run.resumed", "lock.recovered", "report.written", "run.finished"],
+  );
+  assert.equal(logged[1]?.role, "supervisor");
+  assert.deepEqual(logged[1]?.detail, { pid: HOLDER_PID, startedAt: "2026-12-22T19:00:00.000Z" });
+  // Once for the process: the run it started after that one does not log it again.
+  const next = fixture.events(String(store.load()?.runId));
+  assert.equal(next[0], "run.started");
+  assert.ok(!next.includes("lock.recovered"));
+  assert.deepEqual(seen, [`{"pid":${SUPERVISOR_PID},"startedAt":"${startedAt}"}\n`]);
+  assert.equal(existsSync(lock.path), false);
+  assert.deepEqual(fixture.err, []);
+});
+
+test("a stop on SIGTERM is a clean exit that removes the lock; a crash leaves it", async (t) => {
+  const stopped = setup(t, {
+    play: () => {
+      stopped.signals.emit("SIGTERM");
+      return "interrupted";
+    },
+    context: { pid: SUPERVISOR_PID, isAlive: () => false },
+  });
+
+  assert.equal(await main(["start"], stopped.context), EXIT_OK);
+
+  assert.equal(existsSync(lockIn(stopped.dir).path), false);
+
+  const crashed = setup(t, {
+    context: {
+      pid: SUPERVISOR_PID,
+      isAlive: () => false,
+      createCrew: () => {
+        throw new Error("no model provider");
+      },
+    },
+  });
+
+  assert.equal(await main(["start"], crashed.context), EXIT_FAILED);
+
+  // The next start finds the pid gone and takes the lock over.
+  assert.equal(JSON.parse(readFileSync(lockIn(crashed.dir).path, "utf8")).pid, SUPERVISOR_PID);
+});
+
+test("only start takes the lock: a dry run and the reading commands pass a held one by", async (t) => {
+  const fixture = setup(t, { context: { pid: SUPERVISOR_PID, isAlive: () => true } });
+  const { context, dir } = fixture;
+  const lock = lockIn(dir);
+  lock.leave(HOLDER_LOCK);
+
+  assert.equal(await main(["start", DRY_RUN_FLAG], context), EXIT_OK);
+  assert.equal(await main(["status"], context), EXIT_OK);
+  assert.equal(await main(["scout"], context), EXIT_OK);
+
+  assert.equal(readFileSync(lock.path, "utf8"), HOLDER_LOCK);
+  assert.deepEqual(readdirSync(join(dir, ".nightshift")), ["supervisor.lock"]);
+  assert.deepEqual(fixture.err, []);
 });
 
 test("a second signal ends the process at once", async (t) => {

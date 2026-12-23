@@ -29,7 +29,7 @@ import { Ledger } from "./ledger.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
 import { REPORTS_DIR } from "./reporter.ts";
-import { type IntervalTimers, readRunLog } from "./runlog.ts";
+import { type IntervalTimers, type RunLog, readRunLog } from "./runlog.ts";
 import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
 import { createScout, type SourceFailure } from "./scout/scout.ts";
 import { formatStatus, formatStatusJson, readStatus } from "./status.ts";
@@ -42,12 +42,26 @@ import {
   type SupervisorResult,
   stopOnSignals,
 } from "./supervisor.ts";
+import {
+  acquireLock,
+  LOCK_FILE,
+  type LockHolder,
+  type LockOptions,
+  type ProcessCheck,
+  processCheck,
+  releaseLock,
+} from "./supervisor-lock.ts";
 import { runVerifyLog } from "./verify-log.ts";
 import type { RunCommand } from "./worktree.ts";
 
 export const EXIT_OK = 0;
 export const EXIT_FAILED = 1;
 export const EXIT_USAGE = 2;
+/**
+ * `EX_TEMPFAIL`: another supervisor holds the lock of the checkout, or the lock file cannot be
+ * read. Nothing was touched, and a later start gets through once the lock is gone.
+ */
+export const EXIT_LOCKED = 75;
 /** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
 export const EXIT_CONFIG = 78;
 
@@ -90,6 +104,10 @@ export interface CliContext {
   readonly commandRunner?: (root: string) => RunCommand;
   /** What `doctor` reads of the machine. @default this machine */
   readonly machine?: Partial<Machine>;
+  /** The pid `start` takes the supervisor lock with. @default the pid of this process */
+  readonly pid?: number;
+  /** Says whether the holder of the supervisor lock is alive. @default signal 0 to its pid */
+  readonly isAlive?: ProcessCheck;
   readonly sleep?: StoppableSleep;
   readonly timers?: IntervalTimers;
 }
@@ -117,6 +135,27 @@ interface Staff {
 interface Shift extends Staff {
   readonly opened: OpenedRun;
   readonly stop: AbortSignal;
+  /** The supervisor whose stale lock this process took over, when the shift is the one to log it. */
+  readonly recovered: LockHolder | undefined;
+}
+
+/** The supervisor lock of the checkout, as this process takes and releases it. */
+function lockOf(ctx: CliContext): LockOptions {
+  return {
+    path: join(stateDirOf(ctx), LOCK_FILE),
+    pid: ctx.pid ?? process.pid,
+    now: ctx.now,
+    isAlive: ctx.isAlive ?? processCheck(),
+  };
+}
+
+/** Logs the takeover of a stale lock, with the pid and the start time of the supervisor it named. */
+function logRecovered(log: RunLog, previous: LockHolder | undefined): void {
+  if (previous === undefined) return;
+  log.append("lock.recovered", {
+    role: "supervisor",
+    detail: { pid: previous.pid, startedAt: previous.startedAt },
+  });
 }
 
 /** One publication at a time: two git commands in one checkout trip over its index lock. */
@@ -190,7 +229,10 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       stop: shift.stop,
       paused: pauseFileCheck(stateDirOf(ctx)),
       heartbeatDetail: () => log.activity.detail(),
-      started: () => crew.reporter.baseline(opened.state),
+      started: async () => {
+        logRecovered(log, shift.recovered);
+        await crew.reporter.baseline(opened.state);
+      },
       publish: () => publish(log.path, `Log night shift run ${runId}`),
       report: async () => void (await crew.reporter.write(opened.state)),
       now: ctx.now,
@@ -225,22 +267,25 @@ async function startDryRun(ctx: CliContext, staff: Staff): Promise<number> {
 }
 
 /**
- * `start`: runs the supervisor until the end time. A run an earlier process left unfinished is
- * carried on. When its end time has already passed it is only closed (report, `run.finished`,
- * log pushed) and a new run starts in the same process. With `--dry-run` it only prints what it
- * would take.
+ * The shifts of one process, under the supervisor lock. A run an earlier process left unfinished
+ * is carried on. When its end time has already passed it is only closed (report, `run.finished`,
+ * log pushed) and a new run starts in the same process. A stale lock this process took over is
+ * logged once, by the first of its shifts.
  */
-async function start(ctx: CliContext, flags: readonly string[]): Promise<number> {
-  const config = crewConfig(ctx);
-  const secrets = readSecrets(ctx.env);
-  if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, { config, secrets });
+async function runShifts(
+  ctx: CliContext,
+  staff: Staff,
+  takenOver: LockHolder | undefined,
+): Promise<number> {
   const store = new RunStateStore(statePaths(stateDirOf(ctx)).run);
   const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
+  let recovered = takenOver;
   try {
     for (;;) {
-      const opened = openRun(store, config.endTime, ctx.now());
+      const opened = openRun(store, staff.config.endTime, ctx.now());
       const overdue = Date.parse(opened.state.endAt) <= ctx.now().getTime();
-      const result = await runShift(ctx, { config, secrets, opened, stop: stop.signal });
+      const result = await runShift(ctx, { ...staff, opened, stop: stop.signal, recovered });
+      recovered = undefined;
       if (result.status === "stopped") {
         ctx.out(`Run ${opened.state.runId} stopped; the next start carries on with it.`);
         return EXIT_OK;
@@ -252,6 +297,31 @@ async function start(ctx: CliContext, flags: readonly string[]): Promise<number>
   } finally {
     stop.dispose();
   }
+}
+
+/**
+ * `start`: runs the supervisor until the end time. With `--dry-run` it only prints what it would
+ * take. Otherwise it takes the supervisor lock before anything touches the run or the ledger: with
+ * a live supervisor on the checkout, or a lock that cannot be read, it says so and exits with
+ * `EXIT_LOCKED`. The lock is removed when the shifts end as they should, at the end time or on a
+ * request to stop; a process that crashes or is killed leaves it, and the next start takes it over.
+ */
+async function start(ctx: CliContext, flags: readonly string[]): Promise<number> {
+  const staff = { config: crewConfig(ctx), secrets: readSecrets(ctx.env) };
+  if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff);
+  const lock = lockOf(ctx);
+  const taken = acquireLock(lock);
+  if (taken.status === "held") {
+    ctx.err(taken.message);
+    return EXIT_LOCKED;
+  }
+  const code = await runShifts(
+    ctx,
+    staff,
+    taken.status === "recovered" ? taken.previous : undefined,
+  );
+  releaseLock(lock);
+  return code;
 }
 
 /**

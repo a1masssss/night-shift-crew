@@ -188,6 +188,20 @@ rm .nightshift/PAUSE       # resume
 - **The hold is in the run log**: `run.paused` once when it begins and `run.unpaused` once when the file is gone, with the `heartbeat` every 60 seconds in between. The supervisor looks for the file every 5 seconds, and scans the backlog again before it takes the next item.
 - **The end time and a stop still apply.** A hold that ends at the end time or on SIGTERM logs no `run.unpaused`, and a supervisor started again with the file still there logs a new `run.paused`.
 
+### One supervisor per checkout
+
+Two supervisors on one checkout would write the same ledger, so `start` takes a lock first: `.nightshift/supervisor.lock`, which holds its pid and its start time.
+
+```json
+{"pid":4242,"startedAt":"2026-12-22T22:00:00.000Z"}
+```
+
+- **A second `start` beside a live supervisor exits with code 75.** It names the holder's pid, its start time and the lock file on standard error, and changes nothing: not the lock, not the run, not the ledger. Under the systemd unit it is started again every 10 seconds and gets through once the holder is gone.
+- **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
+- **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
+- **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history` and `verify-log` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+
 ## What a night leaves behind
 
 **Run log.** `runs/<run-id>.jsonl`, append-only, one JSON object per line:
@@ -276,6 +290,7 @@ Every key is always present, in the order above, and the same facts give the sam
 .nightshift/
   run.json              the run the supervisor is on
   PAUSE                 yours to create and remove: while it is there, no item starts
+  supervisor.lock       the pid and the start time of the running supervisor; gone after a clean exit
   ledger.jsonl          one line per finished item
   checkpoints/          the latest workflow checkpoint of each item in flight
   tirion/<item-id>/     the result file and session export of each Tirion run
