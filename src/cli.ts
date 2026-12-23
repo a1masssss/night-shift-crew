@@ -4,12 +4,8 @@ import { DRY_RUN_FLAG, JSON_FLAG } from "./cli-flags.ts";
 import {
   ConfigError,
   DEFAULT_CONFIG_PATH,
-  type Env,
   loadConfig,
   type NightshiftConfig,
-  readEnvSettings,
-  readNotifyWebhookUrl,
-  readSecrets,
   type SecretName,
   type Secrets,
   type SourceName,
@@ -26,6 +22,7 @@ import {
 import { type DashboardSource, nodeServer, runDashboard, type ServerFactory } from "./dashboard.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
+import { type Env, EnvError, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
 import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
@@ -37,7 +34,7 @@ import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from ".
 import { REPORTS_DIR } from "./reporter.ts";
 import { PLANNER_AGENT_ID } from "./roles/planner.ts";
 import { type IntervalTimers, type RunLog, readRunLog } from "./runlog.ts";
-import { finishRun, type OpenedRun, openRun, type RunState, RunStateStore } from "./runstate.ts";
+import { finishRun, type OpenedRun, openRun, RunStateStore } from "./runstate.ts";
 import { createScout, type SourceFailure } from "./scout/scout.ts";
 import { countOutcomes, formatStatus, formatStatusJson, readStatus } from "./status.ts";
 import type { StepLog } from "./steps.ts";
@@ -97,7 +94,8 @@ export const USAGE = [
 export interface CliContext {
   /** The crew's checkout: `nightshift.config.json`, `.nightshift/` and `runs/` are in it. */
   readonly cwd: string;
-  readonly env: Env;
+  /** The environment as the process holds it; a command reads it through `src/env.ts`. */
+  readonly env: EnvSource;
   /** Prints one line to standard output. */
   readonly out: (line: string) => void;
   /** Prints one line to standard error. */
@@ -139,10 +137,16 @@ function runnerFor(ctx: CliContext, root: string): RunCommand {
   return (ctx.commandRunner ?? localCommandRunner)(root);
 }
 
-/** What the crew of a command works with: the configuration and the credentials. */
+/** What the crew of a command works with: the configuration and the validated environment. */
 interface Staff {
   readonly config: NightshiftConfig;
-  readonly secrets: Secrets;
+  /** The credentials and the options, read once when the command starts. */
+  readonly env: Env;
+}
+
+/** The configuration first: without one, that is the error, whatever the environment holds. */
+function staffOf(ctx: CliContext): Staff {
+  return { config: crewConfig(ctx), env: loadEnv(ctx.env) };
 }
 
 interface Shift extends Staff {
@@ -187,14 +191,14 @@ function oneAtATime(publish: PublishFile): PublishFile {
  * like the pushes of the Gatekeeper; otherwise to the checkout's own `origin`.
  */
 function filePublisher(ctx: CliContext, staff: Staff): PublishFile {
-  const { config, secrets } = staff;
+  const { config, env } = staff;
   const ownRepo = resolve(ctx.cwd) === config.target.path;
   return oneAtATime(
     createFilePublisher({
       repoPath: ctx.cwd,
       run: runnerFor(ctx, ctx.cwd),
       remote: ownRepo ? githubRemote(config.target.repo) : DEFAULT_PUBLISH_REMOTE,
-      token: secrets.githubToken,
+      token: env.githubToken,
     }),
   );
 }
@@ -204,10 +208,11 @@ type CrewLog = Pick<CrewSetup, "log" | "readLog">;
 
 /** The crew of the checkout, on the run log of `log`. */
 function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: CrewLog): Crew {
+  const { anthropicApiKey, githubToken, sonarqubeToken, model, reportIssue } = staff.env;
   return (ctx.createCrew ?? createCrew)({
     config: staff.config,
-    secrets: staff.secrets,
-    settings: readEnvSettings(ctx.env),
+    secrets: { anthropicApiKey, githubToken, sonarqubeToken },
+    settings: { model, reportIssue },
     env: ctx.env,
     stateDir: stateDirOf(ctx),
     runsDir: join(ctx.cwd, RUNS_DIR),
@@ -223,14 +228,10 @@ function hireCrew(ctx: CliContext, staff: Staff, publish: PublishFile, log: Crew
  * nothing. The numbers of its last message are the ones `status` and the report count: the items
  * that reached the ledger since the run started, by outcome.
  */
-function shiftNotifier(
-  ctx: CliContext,
-  run: RunState,
-  ledger: Ledger,
-  write: StepLog,
-): RunNotifier {
+function shiftNotifier(ctx: CliContext, shift: Shift, ledger: Ledger, write: StepLog): RunNotifier {
+  const run = shift.opened.state;
   return createNotifier({
-    url: readNotifyWebhookUrl(ctx.env),
+    url: shift.env.notifyWebhookUrl,
     runId: run.runId,
     // ISO 8601 UTC timestamps sort as text.
     counts: () => countOutcomes(ledger.entries().filter((entry) => entry.ts >= run.startedAt)),
@@ -271,7 +272,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       publish: () => publish(log.path, `Log night shift run ${runId}`),
       // The report is named from the checkout, as it is committed: `reports/<date>.md`.
       report: async () => relative(ctx.cwd, await crew.reporter.write(opened.state)),
-      notifier: shiftNotifier(ctx, opened.state, crew.ledger, write),
+      notifier: shiftNotifier(ctx, shift, crew.ledger, write),
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),
@@ -295,8 +296,8 @@ function reportFailures(ctx: CliContext, failures: readonly SourceFailure[]): nu
  * neither the ledger nor a run log.
  */
 async function startDryRun(ctx: CliContext, staff: Staff): Promise<number> {
-  const { config, secrets } = staff;
-  const scout = createScout({ config, secrets, run: runnerFor(ctx, config.target.path) });
+  const { config, env } = staff;
+  const scout = createScout({ config, secrets: env, run: runnerFor(ctx, config.target.path) });
   const ledger = new Ledger({ path: statePaths(stateDirOf(ctx)).ledger });
   const found = await dryRun(scout, ledger);
   for (const line of found.lines) ctx.out(line);
@@ -344,7 +345,7 @@ async function runShifts(
  * request to stop; a process that crashes or is killed leaves it, and the next start takes it over.
  */
 async function start(ctx: CliContext, flags: readonly string[]): Promise<number> {
-  const staff = { config: crewConfig(ctx), secrets: readSecrets(ctx.env) };
+  const staff = staffOf(ctx);
   if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff);
   const lock = lockOf(ctx);
   const taken = acquireLock(lock);
@@ -390,7 +391,7 @@ async function report(ctx: CliContext): Promise<number> {
     ctx.err("No run yet: there is nothing to report.");
     return EXIT_FAILED;
   }
-  const staff = { config: crewConfig(ctx), secrets: readSecrets(ctx.env) };
+  const staff = staffOf(ctx);
   const crew = hireCrew(ctx, staff, filePublisher(ctx, staff), { log: () => {} });
   try {
     ctx.out(`Wrote ${await crew.reporter.write(run)}`);
@@ -412,7 +413,7 @@ async function scout(ctx: CliContext): Promise<number> {
   const config = crewConfig(ctx);
   const needed = [...new Set(config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []))];
   // Only the credentials of the enabled sources are asked for, each of them once.
-  const found: Partial<Secrets> = readSecrets(ctx.env, needed);
+  const found: Partial<Secrets> = pickEnv(ctx.env, needed);
   const secrets = {
     githubToken: found.githubToken ?? "",
     sonarqubeToken: found.sonarqubeToken ?? "",
@@ -573,7 +574,7 @@ export async function main(argv: readonly string[], ctx: CliContext): Promise<nu
   try {
     return await chosen.run(ctx, rest);
   } catch (error) {
-    if (error instanceof ConfigError) {
+    if (error instanceof ConfigError || error instanceof EnvError) {
       ctx.err(error.message);
       return EXIT_CONFIG;
     }
@@ -586,7 +587,7 @@ export async function main(argv: readonly string[], ctx: CliContext): Promise<nu
 if (import.meta.main) {
   const code = await main(process.argv.slice(2), {
     cwd: process.cwd(),
-    env: process.env,
+    env: processEnv(),
     out: (line) => void process.stdout.write(`${line}\n`),
     err: (line) => void process.stderr.write(`${line}\n`),
     now: () => new Date(),

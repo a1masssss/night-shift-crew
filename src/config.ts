@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Env, SECRET_ENV } from "./env.ts";
 import { isMissingFile, isRecord } from "./jsonl.ts";
 import { closestKey } from "./suggest.ts";
 
@@ -7,8 +8,8 @@ export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
 /** The crew's state directory, git-ignored, in the directory the supervisor runs in. */
 export const STATE_DIR = ".nightshift";
 
-/** Omega's own default Anthropic model string in 1.9.0 (`OMEGA_DEFAULT_BUILDER_MODEL`). */
-export const DEFAULT_OMEGA_MODEL = "anthropic:claude-sonnet-5-5";
+// The environment is read in `src/env.ts` only; what it names is still exported from here.
+export { DEFAULT_OMEGA_MODEL, SECRET_ENV } from "./env.ts";
 
 /** The work sources Scout can collect from. */
 export const SOURCE_NAMES = [
@@ -310,63 +311,13 @@ export function loadConfig(
   return parseConfig(raw);
 }
 
-/** Environment variables, as in `process.env`. */
-export type Env = Readonly<Record<string, string | undefined>>;
-
-/** The environment variable each secret comes from; the same list as `.env.example`. */
-export const SECRET_ENV = {
-  anthropicApiKey: "ANTHROPIC_API_KEY",
-  githubToken: "GITHUB_TOKEN",
-  sonarqubeToken: "SONARQUBE_TOKEN",
-} as const;
-
+/** The credentials, as `loadEnv` of `src/env.ts` reads them from the variables of `SECRET_ENV`. */
 export type Secrets = { readonly [K in keyof typeof SECRET_ENV]: string };
 
 export type SecretName = keyof Secrets;
 
-const SECRET_NAMES = Object.keys(SECRET_ENV) as SecretName[];
-
-/**
- * Reads the credentials, or only the ones in `only` for a command that needs no more. Throws a
- * `ConfigError` naming the missing variables, never a value.
- */
-export function readSecrets<K extends SecretName = SecretName>(
-  env: Env,
-  only: readonly K[] = SECRET_NAMES as K[],
-): Pick<Secrets, K> {
-  const names = only.map((key) => [key, SECRET_ENV[key]] as const);
-  const missing = names.filter(([, name]) => !env[name]).map(([, name]) => name);
-  if (missing.length > 0) {
-    throw new ConfigError(missing.map((name) => `environment variable ${name} is not set`));
-  }
-  return Object.fromEntries(names.map(([key, name]) => [key, env[name]])) as Pick<Secrets, K>;
-}
-
-/** The non-secret settings that come from the environment. */
-export interface EnvSettings {
-  /** Model for the Omega agents, from `OMEGA_MODEL`. */
-  readonly model: string;
-  /** Whether the morning report is also posted as a GitHub issue, from `REPORT_ISSUE=1`. */
-  readonly reportIssue: boolean;
-}
-
-export function readEnvSettings(env: Env): EnvSettings {
-  return {
-    model: env.OMEGA_MODEL || DEFAULT_OMEGA_MODEL,
-    reportIssue: env.REPORT_ISSUE === "1",
-  };
-}
-
-/**
- * The variable of the webhook a run posts its notifications to. It is optional, so it is not in
- * `SECRET_ENV`, and it is a secret all the same: the URL is never logged.
- */
-export const NOTIFY_WEBHOOK_ENV = "NOTIFY_WEBHOOK_URL";
-
-/** The webhook URL, or undefined when the variable is unset or blank: no notification is sent. */
-export function readNotifyWebhookUrl(env: Env): string | undefined {
-  return env[NOTIFY_WEBHOOK_ENV]?.trim() || undefined;
-}
+/** The non-secret settings that come from the environment: the model and the report issue flag. */
+export type EnvSettings = Pick<Env, "model" | "reportIssue">;
 
 /**
  * The next moment the local clock reads `endTime` (`HH:MM`), strictly after `now`: later today,

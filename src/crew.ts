@@ -1,14 +1,9 @@
 import { dirname, join, resolve } from "node:path";
 import { createProviderFromModel, createSandbox, type ModelProvider } from "@future-agi/omega-core";
 import { CheckpointStore } from "./checkpoint.ts";
-import {
-  type Env,
-  type EnvSettings,
-  type NightshiftConfig,
-  type Secrets,
-  STATE_DIR,
-} from "./config.ts";
+import { type EnvSettings, type NightshiftConfig, type Secrets, STATE_DIR } from "./config.ts";
 import { recordConventions } from "./conventions.ts";
+import type { EnvSource } from "./env.ts";
 import {
   createGatekeeper,
   DEFAULT_BASE_BRANCH,
@@ -98,7 +93,7 @@ export interface CrewSetup {
   readonly secrets: Secrets;
   readonly settings: EnvSettings;
   /** The environment the model provider reads its key from. */
-  readonly env: Env;
+  readonly env: EnvSource;
   /** The crew's state directory, `.nightshift` in production. */
   readonly stateDir: string;
   /** The directory of the run logs, `runs` in the crew's checkout. */

@@ -7,13 +7,11 @@ import {
   DEFAULT_OMEGA_MODEL,
   loadConfig,
   parseConfig,
-  readEnvSettings,
-  readNotifyWebhookUrl,
-  readSecrets,
   resolveEndTime,
   SECRET_ENV,
   SOURCE_NAMES,
 } from "../src/config.ts";
+import * as env from "../src/env.ts";
 
 const minimal = {
   target: { repo: "octo/widgets" },
@@ -450,79 +448,10 @@ test("the repository's own nightshift.config.json is valid", () => {
   assert.deepEqual(config.limits, DEFAULT_LIMITS);
 });
 
-test("readSecrets takes the credentials from the environment", () => {
-  const secrets = readSecrets({
-    ANTHROPIC_API_KEY: "model-credential",
-    GITHUB_TOKEN: "github-credential",
-    SONARQUBE_TOKEN: "sonar-credential",
-    UNRELATED: "x",
-  });
-
-  assert.deepEqual(secrets, {
-    anthropicApiKey: "model-credential",
-    githubToken: "github-credential",
-    sonarqubeToken: "sonar-credential",
-  });
-});
-
-test("readSecrets names the missing variables and never a value", () => {
-  const env = { ANTHROPIC_API_KEY: "model-credential", GITHUB_TOKEN: "" };
-
-  assert.throws(
-    () => readSecrets(env),
-    (error: unknown) => {
-      assert.ok(error instanceof ConfigError);
-      assert.deepEqual(error.problems, [
-        "environment variable GITHUB_TOKEN is not set",
-        "environment variable SONARQUBE_TOKEN is not set",
-      ]);
-      assert.doesNotMatch(error.message, /model-credential/);
-      return true;
-    },
-  );
-});
-
-test("readSecrets reads only the credentials a command asks for", () => {
-  const env = { GITHUB_TOKEN: "github-credential" };
-
-  assert.deepEqual(readSecrets(env, ["githubToken"]), { githubToken: "github-credential" });
-  assert.throws(
-    () => readSecrets(env, ["githubToken", "sonarqubeToken"]),
-    (error: unknown) => {
-      assert.ok(error instanceof ConfigError);
-      assert.deepEqual(error.problems, ["environment variable SONARQUBE_TOKEN is not set"]);
-      return true;
-    },
-  );
-});
-
-test("readEnvSettings defaults the model and the report issue flag", () => {
-  assert.deepEqual(readEnvSettings({}), { model: DEFAULT_OMEGA_MODEL, reportIssue: false });
-  assert.deepEqual(readEnvSettings({ OMEGA_MODEL: "", REPORT_ISSUE: "0" }), {
-    model: DEFAULT_OMEGA_MODEL,
-    reportIssue: false,
-  });
-  assert.deepEqual(readEnvSettings({ OMEGA_MODEL: "anthropic:other", REPORT_ISSUE: "1" }), {
-    model: "anthropic:other",
-    reportIssue: true,
-  });
-  assert.match(DEFAULT_OMEGA_MODEL, /^anthropic:/);
-});
-
-test("readNotifyWebhookUrl reads the optional webhook, and none from a blank variable", () => {
-  const url = "https://hooks.example/services/T000/B000/secret-token";
-
-  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: url }), url);
-  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: ` ${url}\n` }), url);
-  assert.equal(readNotifyWebhookUrl({}), undefined);
-  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: "" }), undefined);
-  assert.equal(readNotifyWebhookUrl({ NOTIFY_WEBHOOK_URL: "  " }), undefined);
-  // Optional: not one of the credentials `readSecrets` and `doctor` ask for.
-  assert.deepEqual(Object.values(SECRET_ENV), [
-    "ANTHROPIC_API_KEY",
-    "GITHUB_TOKEN",
-    "SONARQUBE_TOKEN",
-  ]);
+test("the names the environment is read by are still exported from the configuration", () => {
+  // The environment itself is read in `src/env.ts`: `test/env.test.ts` covers that.
+  assert.equal(SECRET_ENV, env.SECRET_ENV);
+  assert.equal(DEFAULT_OMEGA_MODEL, env.DEFAULT_OMEGA_MODEL);
 });
 
 test("resolveEndTime picks today when the time of day is still ahead", () => {
