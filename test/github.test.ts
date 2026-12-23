@@ -241,6 +241,58 @@ test("closing, labelling and commenting go to the pull request as an issue", asy
   );
 });
 
+test("the comments of a pull request are listed with their ids, page after page", async () => {
+  const full = Array.from({ length: 100 }, (_, index) => ({
+    id: index + 1,
+    body: `c${index + 1}`,
+  }));
+  const { github, requests } = client({
+    "&page=1": { json: full },
+    // What is not a comment with an id is left out; a comment without a text has an empty one.
+    "&page=2": { json: [{ id: 101, body: "last" }, { id: 102 }, { body: "no id" }, "noise"] },
+  });
+
+  const comments = await github.listComments(7);
+
+  assert.equal(comments.length, 102);
+  assert.deepEqual(comments.slice(0, 1), [{ id: 1, body: "c1" }]);
+  assert.deepEqual(comments.slice(-2), [
+    { id: 101, body: "last" },
+    { id: 102, body: "" },
+  ]);
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url]),
+    [
+      ["GET", `${REPO}/issues/7/comments?per_page=100&page=1`],
+      ["GET", `${REPO}/issues/7/comments?per_page=100&page=2`],
+    ],
+  );
+});
+
+test("a list of comments that never ends is read up to a limit of pages", async () => {
+  const full = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, body: "" }));
+  const { github, requests } = client({ "/comments": { json: full } });
+
+  assert.equal((await github.listComments(7)).length, 3000);
+  assert.equal(requests.length, 30);
+  assert.ok(requests.at(-1)?.url.endsWith("page=30"));
+});
+
+test("a comment is replaced by its id, and a refusal is an error", async () => {
+  const { github, requests } = client({
+    "/issues/comments/55": { json: { id: 55 } },
+    "/issues/comments/56": { status: 403, json: { message: "Resource not accessible" } },
+  });
+
+  await github.updateComment(55, "The new text.");
+
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [["PATCH", `${REPO}/issues/comments/55`, { body: "The new text." }]],
+  );
+  await assert.rejects(github.updateComment(56, "x"), /403 Resource not accessible/);
+});
+
 test("the open issues of a label are listed without the pull requests", async () => {
   const { github, requests } = client({
     "/issues?": {
