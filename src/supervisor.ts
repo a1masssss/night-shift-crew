@@ -33,6 +33,19 @@ export const FAILURE_STREAK = 3;
 
 const ERROR_CHARS = 2000;
 
+/** 2 ** 1023 is the largest power of two that is a finite number. */
+const MAX_DOUBLINGS = 1023;
+
+/**
+ * The sleep before the rescan that follows the `emptyScans`th scan in a row with nothing to start:
+ * `baseMs` after the first, twice as long after each further one, and no longer than `maxMs`. It
+ * is never shorter than `baseMs`, so a maximum below the base leaves the sleep flat.
+ */
+export function idleDelayMs(baseMs: number, maxMs: number, emptyScans: number): number {
+  const doublings = Math.min(Math.max(0, emptyScans - 1), MAX_DOUBLINGS);
+  return Math.min(Math.max(baseMs, maxMs), baseMs * 2 ** doublings);
+}
+
 /** Waits `ms`, or until the signal fires when that comes first; tests pass a fake. */
 export type StoppableSleep = (ms: number, signal: AbortSignal) => Promise<void>;
 
@@ -114,8 +127,17 @@ export interface SupervisorOptions {
   readonly endAt: Date;
   /** True when this process takes up a run an earlier one left: logged as `run.resumed`. */
   readonly resumed: boolean;
-  /** Sleep before a rescan when the backlog is empty. */
+  /**
+   * Sleep before a rescan after the first scan with nothing to start, in the last start minutes,
+   * and before the next item after failures in a row.
+   */
   readonly idleSleepMs: number;
+  /**
+   * The most the sleep before a rescan grows to (`limits.idleSleepMaxSeconds`): it doubles after
+   * each further scan in a row with nothing to start. One below `idleSleepMs` leaves the sleep
+   * flat. @default 30 minutes
+   */
+  readonly idleSleepMaxMs?: number;
   /**
    * Tirion runs the whole shift may take (`limits.shiftTirionRuns`), counted in the run log. Once
    * they are used up no new item starts and the run closes with its report. @default 200
@@ -223,6 +245,10 @@ export class Supervisor {
   readonly #drain = new AbortController();
   #items = 0;
   #failures = 0;
+  /** The scans in a row that found nothing to start. In memory only: a restart begins at 0. */
+  #emptyScans = 0;
+  /** When the sleep before a rescan ends, during that sleep. */
+  #nextScanAt: string | undefined;
   #publishedAt = 0;
   #publishing: Promise<void> | undefined;
 
@@ -281,19 +307,27 @@ export class Supervisor {
 
   /** The heartbeat, the stop request and the housekeeping timer, until the returned call. */
   #watch(): () => void {
-    const { log, stop, heartbeatDetail } = this.#options;
+    const { log, stop } = this.#options;
     const drain = () => this.#drain.abort();
     if (stop?.aborted) drain();
     stop?.addEventListener("abort", drain, { once: true });
     const stopHeartbeat = startHeartbeat(log, {
       timers: this.#timers,
-      ...(heartbeatDetail ? { detail: heartbeatDetail } : {}),
+      detail: () => this.#heartbeatDetail(),
     });
     const housekeeping = this.#timers.setInterval(() => this.#tick(), HOUSEKEEPING_INTERVAL_MS);
     return () => {
       stop?.removeEventListener("abort", drain);
       stopHeartbeat();
       this.#timers.clearInterval(housekeeping);
+    };
+  }
+
+  /** The caller's detail and, during the sleep before a rescan, when that sleep ends. */
+  #heartbeatDetail(): JsonObject {
+    return {
+      ...this.#options.heartbeatDetail?.(),
+      ...(this.#nextScanAt === undefined ? {} : { nextScanAt: this.#nextScanAt }),
     };
   }
 
@@ -365,7 +399,7 @@ export class Supervisor {
       }
       const next = await this.#next();
       if (!this.#open()) return;
-      if (!next) await this.#idle();
+      if (!next) await this.#idleUntilRescan();
       // After a hold the backlog may be another one: it is scanned again before an item starts.
       else if (!(await this.#hold())) await this.#runOne(next);
     }
@@ -402,11 +436,29 @@ export class Supervisor {
     return true;
   }
 
-  /** Sleeps before the next scan, or the next item, and not past the end time. */
+  /** How long a sleep of `waitMs` that starts at `now` lasts: not past the end time. */
+  #sleepMs(waitMs: number, now: number): number {
+    return Math.max(0, Math.min(waitMs, this.#options.endAt.getTime() - now));
+  }
+
+  /** Sleeps in the last start minutes, or before the next item, and not past the end time. */
   #idle(): Promise<void> {
-    const left = this.#options.endAt.getTime() - this.#now().getTime();
-    const ms = Math.max(0, Math.min(this.#options.idleSleepMs, left));
+    const ms = this.#sleepMs(this.#options.idleSleepMs, this.#now().getTime());
     return this.#sleep(ms, this.#drain.signal);
+  }
+
+  /**
+   * Sleeps before the rescan of an empty backlog, longer after each empty scan in a row
+   * (`idleDelayMs`), and not past the end time. The heartbeats of the sleep say when it ends.
+   */
+  async #idleUntilRescan(): Promise<void> {
+    const { idleSleepMs, idleSleepMaxMs = DEFAULT_LIMITS.idleSleepMaxSeconds * 1000 } =
+      this.#options;
+    const now = this.#now().getTime();
+    const ms = this.#sleepMs(idleDelayMs(idleSleepMs, idleSleepMaxMs, this.#emptyScans), now);
+    this.#nextScanAt = new Date(now + ms).toISOString();
+    await this.#sleep(ms, this.#drain.signal);
+    this.#nextScanAt = undefined;
   }
 
   async #scan(): Promise<Backlog> {
@@ -422,6 +474,7 @@ export class Supervisor {
     const { ledger, log } = this.#options;
     const backlog = await this.#scan();
     const pending = pendingItems(backlog, ledger);
+    this.#emptyScans = pending.length === 0 ? this.#emptyScans + 1 : 0;
     const failures = backlog.failures.map(({ source, error }) => ({ source, error }));
     log.append("backlog.scanned", {
       role: "scout",

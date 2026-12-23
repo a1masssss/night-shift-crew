@@ -44,7 +44,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "run.resumed": RUN_OPENED,
   heartbeat: {
     required: OF_THE_RUN,
-    detail: { beat: "number", item: "string?", step: "string?" },
+    // `nextScanAt` during the sleep before a rescan of an empty backlog: when that sleep ends.
+    detail: { beat: "number", item: "string?", step: "string?", nextScanAt: "string?" },
   },
   "item.started": {
     required: OF_AN_ITEM,

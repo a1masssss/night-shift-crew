@@ -386,6 +386,21 @@ test("start gives the shift the last start minutes of the limits: no item starts
   assert.equal(fixture.setups[0]?.config.limits.lastStartMinutes, lastStartMinutes);
 });
 
+test("start gives the shift the idle sleep and its maximum of the limits: the sleep doubles up to it", async (t) => {
+  const limits = { idleSleepSeconds: 3600, idleSleepMaxSeconds: 7200, lastStartMinutes: 0 };
+  const fixture = setup(t, { limits });
+  const { context, store, events } = fixture;
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  // Nine hours: the scan that finds the item, then sleeps of one hour and four times two hours,
+  // each after an empty scan. A sleep that stayed at one hour would give ten scans.
+  const run = store.load();
+  assert.ok(run);
+  assert.equal(events(run.runId).filter((event) => event === "backlog.scanned").length, 6);
+  assert.equal(fixture.setups[0]?.config.limits.idleSleepMaxSeconds, limits.idleSleepMaxSeconds);
+});
+
 test("a run found after its end time is closed, and a new one starts", async (t) => {
   const { context, out, store, events, setTime } = setup(t);
   const stale = openRun(store, "07:00", new Date(EVENING)).state;

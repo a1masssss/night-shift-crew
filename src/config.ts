@@ -69,8 +69,13 @@ export interface LimitsConfig {
   readonly gatePollSeconds: number;
   /** Superstep budget of one item's workflow run; Omega's default is 64. */
   readonly maxSupersteps: number;
-  /** Sleep before a rescan when the backlog is empty. */
+  /** Sleep before a rescan when the backlog is empty; doubled after each further empty scan. */
   readonly idleSleepSeconds: number;
+  /**
+   * The most the sleep before a rescan grows to while the backlog stays empty. One below
+   * `idleSleepSeconds` leaves the sleep flat at `idleSleepSeconds`.
+   */
+  readonly idleSleepMaxSeconds: number;
   /**
    * Minutes before the end time from which no new item starts: one started that late is drained
    * and its work wasted. 0 turns the window off.
@@ -117,6 +122,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   gatePollSeconds: 30,
   maxSupersteps: 128,
   idleSleepSeconds: 300,
+  idleSleepMaxSeconds: 1800,
   lastStartMinutes: 20,
   findingsMaxChars: 12000,
   longFileLines: 300,
