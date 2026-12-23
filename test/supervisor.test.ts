@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { CheckpointStore } from "../src/checkpoint.ts";
+import { DEFAULT_LIMITS } from "../src/config.ts";
 import { type BacklogItem, itemToJson } from "../src/item.ts";
 import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
 import { createNotifier, type RunNotifier } from "../src/notify.ts";
@@ -602,6 +603,174 @@ test("a scan that fails is logged and the backlog is scanned again", async (t) =
     pending: 1,
     failures: [{ source: "sonar", error: "503" }],
   });
+});
+
+/** Writes the start of `count` Tirion runs on an item to the log, as the Coder does. */
+function logTirionRuns(log: RunLog, count: number, id = "earlier"): void {
+  for (let round = 0; round < count; round += 1) {
+    log.append("tirion.started", {
+      item: id,
+      role: "coder",
+      detail: { label: `round-${round}`, attempt: 1, resumed: round > 0 },
+    });
+  }
+}
+
+/** A play whose item takes `runs` Tirion runs, the fake Tirion, and is merged. */
+function coded(log: () => RunLog, id: string, runs = 1): Play {
+  return () => {
+    logTirionRuns(log(), runs, id);
+    return "merged";
+  };
+}
+
+/** The `budget.exhausted` lines of a log. */
+function exhausted(log: RunLog) {
+  return log.entries().filter((line) => line.event === "budget.exhausted");
+}
+
+/** The Tirion runs of a shift in the budget tests. */
+const BUDGET = 3;
+
+test("a shift whose Tirion runs are used up takes no item and goes straight to the morning report", async (t) => {
+  const fixture = setup(t, { scans: [[A, B]], options: { shiftTirionRuns: BUDGET } });
+  logTirionRuns(fixture.log, BUDGET);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(fixture.ran, []);
+  // Not a Tirion run more than the log held, and no scan: the run closes at once.
+  assert.deepEqual(fixture.events().slice(BUDGET), [
+    "run.started",
+    "budget.exhausted",
+    "run.finished",
+  ]);
+  const [event] = exhausted(fixture.log);
+  assert.equal(event?.role, "supervisor");
+  assert.deepEqual(event?.detail, { runs: BUDGET, limit: BUDGET });
+  assert.deepEqual(fixture.calls, { scans: 0, reports: 1, publishes: 1 });
+  assert.deepEqual(fixture.sleeps, []);
+  assert.deepEqual(fixture.ledger.entries(), []);
+  assert.equal(fixture.intervals.size, 0);
+});
+
+test("a restart on a log that holds budget.exhausted does not log it a second time", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { shiftTirionRuns: BUDGET, resumed: true },
+  });
+  logTirionRuns(fixture.log, BUDGET);
+  fixture.log.append("budget.exhausted", {
+    role: "supervisor",
+    detail: { runs: BUDGET, limit: BUDGET },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(fixture.ran, []);
+  assert.deepEqual(fixture.events().slice(BUDGET), [
+    "budget.exhausted",
+    "run.resumed",
+    "run.finished",
+  ]);
+  assert.deepEqual(fixture.calls, { scans: 0, reports: 1, publishes: 1 });
+});
+
+test("the budget trips between two items, and the revise round of the item in flight is not cut short", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { shiftTirionRuns: BUDGET },
+    // The first item takes a revise round: its second run is one past the budget.
+    plays: { a: coded(() => fixture.log, "a", 2), b: coded(() => fixture.log, "b") },
+  });
+  logTirionRuns(fixture.log, BUDGET - 1);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["a"]);
+  assert.equal(fixture.ledger.get("a")?.outcome, "merged");
+  assert.equal(fixture.ledger.has("b"), false);
+  assert.deepEqual(fixture.events().slice(BUDGET - 1), [
+    "run.started",
+    "backlog.scanned",
+    "tirion.started",
+    "tirion.started",
+    "budget.exhausted",
+    "run.finished",
+  ]);
+  assert.deepEqual(exhausted(fixture.log)[0]?.detail, { runs: BUDGET + 1, limit: BUDGET });
+  assert.deepEqual(fixture.calls, { scans: 1, reports: 1, publishes: 1 });
+});
+
+test("a restart with the budget spent finishes the item in flight and takes no other", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { shiftTirionRuns: BUDGET, resumed: true },
+    plays: { b: coded(() => fixture.log, "b") },
+  });
+  saveCheckpoint(fixture.checkpoints, "b", itemToJson(B));
+  logTirionRuns(fixture.log, BUDGET);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["b"]);
+  assert.deepEqual(fixture.events().slice(BUDGET), [
+    "run.resumed",
+    "tirion.started",
+    "budget.exhausted",
+    "run.finished",
+  ]);
+  assert.equal(fixture.calls.scans, 0);
+});
+
+test("a shift well below its budget works as before and logs no budget.exhausted", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { shiftTirionRuns: 50 },
+    plays: { a: coded(() => fixture.log, "a", 2), b: coded(() => fixture.log, "b") },
+  });
+  logTirionRuns(fixture.log, BUDGET);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 2 });
+  assert.deepEqual(fixture.ran, ["a", "b"]);
+  assert.deepEqual(fixture.events().slice(BUDGET), [
+    "run.started",
+    "backlog.scanned",
+    "tirion.started",
+    "tirion.started",
+    "backlog.scanned",
+    "tirion.started",
+    "backlog.scanned",
+    "backlog.scanned",
+    "run.finished",
+  ]);
+  assert.deepEqual(exhausted(fixture.log), []);
+  assert.deepEqual(fixture.sleeps, [IDLE_MS, 3 * MINUTE]);
+  assert.deepEqual(fixture.calls, { scans: 4, reports: 1, publishes: 1 });
+});
+
+test("a shift that is given no budget has the 200 Tirion runs of the default limits", async (t) => {
+  const limit = DEFAULT_LIMITS.shiftTirionRuns;
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    plays: { a: coded(() => fixture.log, "a"), b: coded(() => fixture.log, "b") },
+  });
+  logTirionRuns(fixture.log, limit - 1);
+
+  await fixture.supervisor.run();
+
+  assert.equal(limit, 200);
+  assert.deepEqual(fixture.ran, ["a"]);
+  assert.deepEqual(
+    exhausted(fixture.log).map((line) => line.detail),
+    [{ runs: limit, limit }],
+  );
 });
 
 test("the run log is pushed every 30 minutes, one push at a time, and at the end", async (t) => {

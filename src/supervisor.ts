@@ -1,5 +1,7 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import { shiftBudget } from "./budget.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
+import { DEFAULT_LIMITS } from "./config.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
 import type { Ledger, LedgerEntry } from "./ledger.ts";
 import type { RunNotifier } from "./notify.ts";
@@ -114,6 +116,11 @@ export interface SupervisorOptions {
   readonly resumed: boolean;
   /** Sleep before a rescan when the backlog is empty. */
   readonly idleSleepMs: number;
+  /**
+   * Tirion runs the whole shift may take (`limits.shiftTirionRuns`), counted in the run log. Once
+   * they are used up no new item starts and the run closes with its report. @default 200
+   */
+  readonly shiftTirionRuns?: number;
   /** Fires when the process is asked to stop (SIGTERM). */
   readonly stop?: AbortSignal;
   /**
@@ -331,12 +338,31 @@ export class Supervisor {
 
   async #work(): Promise<void> {
     while (this.#open()) {
+      // Straight to the end of the run: the Reporter writes the morning report from there.
+      if (this.#budgetSpent()) return;
       const next = await this.#next();
       if (!this.#open()) return;
       if (!next) await this.#idle();
       // After a hold the backlog may be another one: it is scanned again before an item starts.
       else if (!(await this.#hold())) await this.#runOne(next);
     }
+  }
+
+  /**
+   * True once the Tirion runs in the run log have used up the budget of the shift. Asked before a
+   * new item is taken, never during one, and logged as `budget.exhausted` once per run: a process
+   * that finds the event in the log does not write it again.
+   */
+  #budgetSpent(): boolean {
+    const { log, shiftTirionRuns = DEFAULT_LIMITS.shiftTirionRuns } = this.#options;
+    const budget = shiftBudget(log.entries(), shiftTirionRuns);
+    if (budget.spent && !budget.logged) {
+      log.append("budget.exhausted", {
+        role: "supervisor",
+        detail: { runs: budget.runs, limit: budget.limit },
+      });
+    }
+    return budget.spent;
   }
 
   /** Sleeps before the next scan, or the next item, and not past the end time. */

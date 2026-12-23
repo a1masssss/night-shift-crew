@@ -91,6 +91,25 @@ test("a time budget that is not a positive whole number of minutes is rejected",
   }
 });
 
+test("a shift has 200 Tirion runs unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.shiftTirionRuns, 200);
+  assert.equal(parseConfig(minimal).limits.shiftTirionRuns, 200);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.shiftTirionRuns, 200);
+  const custom = parseConfig({ ...minimal, limits: { shiftTirionRuns: 40 } });
+  assert.equal(custom.limits.shiftTirionRuns, 40);
+  assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, shiftTirionRuns: 40 });
+});
+
+test("a budget of Tirion runs that is not a positive whole number is rejected", () => {
+  for (const shiftTirionRuns of [0, -200, 1.5, "200", "unlimited", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { shiftTirionRuns } }),
+      ["limits.shiftTirionRuns must be a positive integer"],
+      JSON.stringify(shiftTirionRuns),
+    );
+  }
+});
+
 test("the findings of a revise round are capped at 12000 characters unless the limits say otherwise", () => {
   assert.equal(DEFAULT_LIMITS.findingsMaxChars, 12000);
   assert.equal(parseConfig(minimal).limits.findingsMaxChars, 12000);

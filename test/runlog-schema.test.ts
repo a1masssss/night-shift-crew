@@ -52,6 +52,7 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
   "run.paused": SUPERVISOR,
   "run.unpaused": SUPERVISOR,
   "lock.recovered": { ...SUPERVISOR, detail: { pid: 4242, startedAt: "2026-12-22T19:00:00.000Z" } },
+  "budget.exhausted": { ...SUPERVISOR, detail: { runs: 200, limit: 200 } },
   "quality.measured": { role: "reporter", detail: { at: "start", issues: 12, coverage: 91.4 } },
   "report.written": {
     role: "reporter",
@@ -186,6 +187,11 @@ const BAD_LINES: readonly (readonly [string, string])[] = [
   [sample("item.finished", { detail: { outcome: "merged", pr: 7 } }), "detail.pr is not a string"],
   [sample("pr.summary.failed", { detail: { pr: 7 } }), "detail.error is missing"],
   [sample("notify.failed", { detail: { error: "timeout" } }), "detail.kind is missing"],
+  [sample("budget.exhausted", { detail: { runs: 200 } }), "detail.limit is missing"],
+  [
+    sample("budget.exhausted", { detail: { runs: "200", limit: 200 } }),
+    "detail.runs is not a number",
+  ],
 ];
 
 test("a bad line is rejected with a reason that names what is wrong", () => {

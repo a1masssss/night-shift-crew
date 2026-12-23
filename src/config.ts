@@ -59,6 +59,11 @@ export interface LimitsConfig {
   readonly tirionTimeoutMinutes: number;
   /** Retries of a Tirion run that lost its provider connection (exit code 75). */
   readonly tirionRetries: number;
+  /**
+   * Tirion runs of a whole shift, retries and revise rounds included, counted in the run log so a
+   * restart does not reset them. Once they are used up no new item starts and the run closes.
+   */
+  readonly shiftTirionRuns: number;
   /** How long the gate step waits for SonarQube and the GitHub checks. */
   readonly gateTimeoutMinutes: number;
   readonly gatePollSeconds: number;
@@ -102,6 +107,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   itemMinutes: 90,
   tirionTimeoutMinutes: 30,
   tirionRetries: 3,
+  shiftTirionRuns: 200,
   gateTimeoutMinutes: 30,
   gatePollSeconds: 30,
   maxSupersteps: 128,

@@ -28,6 +28,8 @@ export const RUN_EVENTS = [
   "run.unpaused",
   // The lock of a supervisor that is gone, taken over at the start of this one.
   "lock.recovered",
+  // The Tirion runs of the shift are used up: no new item starts, and the run closes.
+  "budget.exhausted",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

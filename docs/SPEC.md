@@ -59,6 +59,7 @@ An item also has a time budget, `limits.itemMinutes` (default 90). Its active ti
 - Loop: refresh the backlog, take the next item that is not in the ledger, run its workflow, repeat. When the backlog is empty, sleep and rescan.
 - Stops at a configured end time, then runs the Reporter.
 - Handles SIGTERM by finishing the current step's checkpoint and exiting.
+- Run budget: a shift has `limits.shiftTirionRuns` Tirion runs (default 200; a positive whole number, with no value that means unlimited). A Tirion run is one `tirion.started` in the run log of the run: a first attempt, a revise round and a retry after a lost connection count alike, and so does a run that failed or was killed. The count is read from the run log before each scan for a new item and nowhere else, and nothing is kept in memory, so a restart neither resets it nor adds to it. When the count has reached the limit, no new item is taken, the supervisor logs `budget.exhausted` and the run ends the way it does at the end time: the Reporter, `run.finished`, the log pushed, exit code 0. The item in flight is never stopped, also when its revise rounds take the count past the limit, and an item a restart finds in flight is finished before the budget is looked at. `budget.exhausted` is logged once per run: a process that finds it in the log does not write it again and goes to the report all the same.
 - Pause file: while `.nightshift/PAUSE` exists, no item starts. The file is looked for just before an item starts, never during one and not when there is no item to start, so the item in flight finishes. The supervisor logs `run.paused` once, looks again every 5 seconds while the heartbeats go on, logs `run.unpaused` once when the file is gone, and scans the backlog again. Only the existence of the file counts, and the supervisor never creates or deletes it. The end time and SIGTERM end a hold without a `run.unpaused`.
 - Lock file: one supervisor per checkout, since two would corrupt the ledger. `start` creates `.nightshift/supervisor.lock`, `{"pid": <number>, "startedAt": "<ISO 8601 UTC>"}`, with an exclusive write before it touches the run or the ledger. When the file is there and the process of its pid is alive, the start prints the pid, the start time and the path of the lock to standard error, changes nothing and exits with code 75; a file that cannot be read as a lock is treated the same way, and the message says to delete it by hand. When that process is dead, or the pid is the supervisor's own, the lock is taken over and `lock.recovered` is logged once, after `run.started` or `run.resumed`, with the pid and the start time the file had. Liveness is decided by the pid alone (signal 0: only `ESRCH` is dead). The lock is removed when the supervisor ends as it should, at the end time or on SIGTERM, and only while it still holds this pid; a killed supervisor leaves it for the next start to take over. `start --dry-run` and the other commands do not take the lock.
 
@@ -92,6 +93,8 @@ State lives in `.nightshift/` (git-ignored).
 Events include `run.started`, `run.resumed`, `heartbeat` (every 60 seconds), `item.started`, `step.started`, `step.finished`, `tirion.started`, `tirion.finished`, `pr.opened`, `gate.passed`, `gate.failed`, `pr.merged`, `item.finished`, `human.input.requested`, `run.finished`.
 
 A `step.finished` carries the step, its status and `durationMs`, the time the step ran. The time budget of an item is measured on these durations. The `step.finished` of the `plan` step also carries `brief`, the first 500 characters of the brief (one character being one string unit), and, when the brief's file could not be written, `briefError` with the reason. Both are optional in the schema: the other steps and the lines of an older log have neither.
+
+A `budget.exhausted` is the supervisor's, once per run, when the Tirion runs of the shift are used up. Its `detail` has `runs`, the `tirion.started` lines in the log at that moment, and `limit`, the `limits.shiftTirionRuns` it was measured against.
 
 The log is the proof of an unattended run: heartbeats show the process was alive, `run.resumed` marks every restart, and there are no `human.input` answers. The supervisor commits and pushes the log file at the end of the run and every 30 minutes during it.
 
@@ -163,6 +166,7 @@ Optional: `NOTIFY_WEBHOOK_URL`, the webhook of the notifications. It is not one 
 ```
 src/
   supervisor.ts        loop, signals, end time
+  budget.ts            the Tirion runs of a shift, counted in the run log, against their limit
   pause.ts             the pause file and the hold between items
   supervisor-lock.ts   the lock file that keeps a second supervisor off the checkout
   workflow.ts          the task workflow
