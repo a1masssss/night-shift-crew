@@ -78,7 +78,7 @@ async function conflictFiles(repo: Repo): Promise<string[]> {
   return unmerged.stdout
     .split(/\r?\n/)
     .filter((line) => line !== "")
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 }
 
 function abortRebase(repo: Repo): Promise<CommandResult> {
