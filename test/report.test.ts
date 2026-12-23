@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { formatDuration } from "../src/duration.ts";
 import type { BacklogItem } from "../src/item.ts";
-import type { LedgerEntry } from "../src/ledger.ts";
+import type { LedgerEntry, LedgerOutcome } from "../src/ledger.ts";
 import {
   collectFacts,
+  headlineNumbers,
   isReading,
   nextFromBacklog,
   PENDING_LISTED,
@@ -11,10 +13,15 @@ import {
   QUALITY_EVENT,
   qualityDetail,
   qualityOf,
+  REPORT_SCHEMA_VERSION,
+  type ReportFacts,
   type ReportInput,
+  type ReportJson,
   renderFacts,
   renderReport,
+  renderReportJson,
   reportDate,
+  reportJson,
   workedMs,
 } from "../src/report.ts";
 import type { RunEvent, RunLogEntry } from "../src/runlog.ts";
@@ -406,6 +413,212 @@ test("a night with nothing to show says so, from the backlog alone", () => {
     nextFromBacklog({ ...facts, pending: pending(1), pendingTotal: 1 }),
     /^1 backlog item waits /,
   );
+});
+
+/** The section of the Markdown report the items of an outcome are listed in. */
+const SECTION_OF: Record<LedgerOutcome, string> = {
+  merged: "Merged",
+  "needs-human": "Needs a human",
+  failed: "Failed",
+};
+
+/** What the Markdown headline states after each of its labels. */
+function markdownHeadline(report: string): Record<string, string> {
+  const body = report.split("## Headline\n\n")[1]?.split("\n\n")[0] ?? "";
+  return Object.fromEntries(
+    [...body.matchAll(/^- ([^:]+): (.*)$/gm)].map((match) => [match[1], match[2]]),
+  );
+}
+
+/** The items of a Markdown report in its order: the section, the heading and the lines of each. */
+function markdownItems(report: string): { section: string; title: string; body: string }[] {
+  const items: { section: string; title: string; body: string }[] = [];
+  let section = "";
+  for (const text of report.split("\n")) {
+    const last = items.at(-1);
+    if (text.startsWith("## ")) section = text.slice(3);
+    else if (text.startsWith("### ")) items.push({ section, title: text.slice(4), body: "" });
+    else if (last?.section === section) last.body += `${text}\n`;
+  }
+  return items;
+}
+
+/** The line of the Markdown item that states the value; no such line at all for a null. */
+function assertStated(body: string, label: string, value: string | null): void {
+  const stated = body.match(new RegExp(`^- ${label}: (.*)$`, "m"))?.[1] ?? null;
+  assert.equal(stated, value, label);
+}
+
+/** Every number of the JSON headline is the one the Markdown headline states. */
+function assertHeadlinesAgree(report: string, headline: ReportJson["headline"]): void {
+  const stated = markdownHeadline(report);
+  const usage =
+    /^(\d+) runs?, (\d+) input tokens, (\d+) output tokens(?: \((\d+) result files? unreadable\))?$/;
+  assert.deepEqual(headline, {
+    merged: Number(stated.Merged),
+    failed: Number(stated.Failed),
+    leftForAHuman: Number(stated["Left for a human"]),
+    hoursWorked: Number(stated["Hours worked"]),
+    timeOnItemsMs: headline.timeOnItemsMs,
+    tirionUsageRuns: Number(usage.exec(stated["Tirion usage"] ?? "")?.[1]),
+    tirionUsageInputTokens: Number(usage.exec(stated["Tirion usage"] ?? "")?.[2]),
+    tirionUsageOutputTokens: Number(usage.exec(stated["Tirion usage"] ?? "")?.[3]),
+    tirionUsageResultFilesUnreadable: Number(usage.exec(stated["Tirion usage"] ?? "")?.[4] ?? 0),
+    restartsSurvived: Number(stated["Restarts survived"]),
+    humanInputRequested: Number(stated["Human input requested"]),
+  });
+  assert.equal(stated["Time on items"], formatDuration(headline.timeOnItemsMs));
+  // The Markdown headline states nothing the JSON leaves out: one label for the usage's four keys.
+  assert.equal(Object.keys(stated).length, Object.keys(headline).length - 3);
+}
+
+/** The Markdown and the JSON of the same facts state the same headline and the same items. */
+function assertAgreement(facts: ReportFacts): ReportJson {
+  const report = renderReport(facts);
+  const json: ReportJson = JSON.parse(renderReportJson(facts));
+  const items = markdownItems(report);
+
+  assertHeadlinesAgree(report, json.headline);
+  assert.deepEqual(
+    json.items.map((item) => [SECTION_OF[item.outcome], item.title]),
+    items.map((item) => [item.section, item.title]),
+  );
+  for (const [index, item] of json.items.entries()) {
+    const body = items[index]?.body ?? "";
+    assert.ok(body.includes(`- Item: \`${item.id}\``), item.id);
+    assertStated(body, "Pull request", item.pr);
+    assertStated(body, "Reason", item.reason);
+    const took = item.durationMs === null ? null : formatDuration(item.durationMs);
+    assertStated(body, "Time taken", took);
+  }
+  return json;
+}
+
+test("the JSON report states the headline and each item in a fixed shape, with null for what is missing", () => {
+  const text = renderReportJson(collectFacts(INPUT));
+  const json = JSON.parse(text);
+
+  assert.deepEqual(json, {
+    schemaVersion: 1,
+    date: "2026-12-23",
+    headline: {
+      merged: 1,
+      failed: 1,
+      leftForAHuman: 1,
+      hoursWorked: 3,
+      timeOnItemsMs: 67.125 * MINUTE,
+      tirionUsageRuns: 3,
+      tirionUsageInputTokens: 2050,
+      tirionUsageOutputTokens: 405,
+      tirionUsageResultFilesUnreadable: 1,
+      restartsSurvived: 1,
+      humanInputRequested: 0,
+    },
+    items: [
+      {
+        id: "sonar-1",
+        title: "Remove the unused variable",
+        outcome: "merged",
+        pr: "https://github.com/acme/app/pull/7",
+        durationMs: 28 * MINUTE,
+        reason: null,
+      },
+      {
+        id: "todo-9",
+        title: "Handle the empty list",
+        outcome: "needs-human",
+        pr: "https://github.com/acme/app/pull/8",
+        durationMs: 30 * MINUTE,
+        reason: "Not green after 3 revise rounds: npm run check failed",
+      },
+      {
+        id: "dep-1",
+        title: "dep-1",
+        outcome: "failed",
+        pr: null,
+        durationMs: 9.125 * MINUTE,
+        reason: "The gate step failed",
+      },
+    ],
+  });
+  assert.equal(REPORT_SCHEMA_VERSION, 1);
+  // The keys come in the documented order, whatever a reader makes of that.
+  assert.deepEqual(Object.keys(json), ["schemaVersion", "date", "headline", "items"]);
+  assert.deepEqual(Object.keys(json.items[2] ?? {}), [
+    "id",
+    "title",
+    "outcome",
+    "pr",
+    "durationMs",
+    "reason",
+  ]);
+  assert.match(
+    text,
+    /^\{\n {2}"schemaVersion": 1,\n {2}"date": "2026-12-23",\n {2}"headline": \{\n {4}"merged": 1,\n/,
+  );
+});
+
+test("the Markdown and the JSON of a report agree on the headline and on every item", () => {
+  const facts = collectFacts(INPUT);
+
+  const json = assertAgreement(facts);
+
+  assert.deepEqual(json.headline, headlineNumbers(facts));
+  assert.deepEqual(
+    json.items.map((item) => item.id),
+    ["sonar-1", "todo-9", "dep-1"],
+  );
+});
+
+test("the JSON states only what the Markdown states of an item", () => {
+  // A reason on a merged item, a blank pull request, a text over two lines, and no finish in the log.
+  const odd = [
+    entry(10, { item: "sonar-1", outcome: "merged", reason: "Not shown", pr: " " }),
+    entry(20, { item: "lost-1", outcome: "failed", title: "Fix\n the  build", reason: "a\n b" }),
+  ];
+  const facts = collectFacts({ ...INPUT, ledger: odd });
+
+  assert.deepEqual(assertAgreement(facts).items, [
+    {
+      id: "sonar-1",
+      title: "sonar-1",
+      outcome: "merged",
+      pr: null,
+      durationMs: 28 * MINUTE,
+      reason: null,
+    },
+    {
+      id: "lost-1",
+      title: "Fix the build",
+      outcome: "failed",
+      pr: null,
+      durationMs: null,
+      reason: "a b",
+    },
+  ]);
+});
+
+test("the JSON of a night with nothing to show has zeros and no items, and agrees all the same", () => {
+  const facts = collectFacts({ run: RUN, entries: [], ledger: [], pending: [], now: END });
+
+  const json = assertAgreement(facts);
+
+  assert.deepEqual(json.items, []);
+  assert.deepEqual(new Set(Object.values(json.headline)), new Set([0]));
+  assert.deepEqual(reportJson(facts), json);
+});
+
+test("the same facts give the same JSON, ending in a newline", () => {
+  const text = renderReportJson(collectFacts(INPUT));
+
+  assert.equal(renderReportJson(collectFacts(INPUT)), text);
+  // The time of the report is no part of it: a report written again later is the same file.
+  assert.equal(
+    renderReportJson(collectFacts({ ...INPUT, now: new Date(T0 + 900 * MINUTE) })),
+    text,
+  );
+  assert.ok(text.endsWith("}\n"));
+  assert.ok(!text.endsWith("\n\n"));
 });
 
 test("a long text is cut in its quote", () => {

@@ -31,6 +31,12 @@ export interface Quality {
 /** How many items waiting in the backlog a report names. */
 export const PENDING_LISTED = 10;
 
+/**
+ * The version of the shape of `reports/<date>.json`. A reader checks it first: it goes up when a
+ * key is renamed, removed or changes its meaning, and stays when a key is added.
+ */
+export const REPORT_SCHEMA_VERSION = 1;
+
 const QUOTE_CHARS = 1200;
 const HOUR_MS = 3_600_000;
 
@@ -82,6 +88,44 @@ export interface ReportFacts {
   /** The first items waiting in the backlog, and how many wait in all. */
   readonly pending: readonly BacklogItem[];
   readonly pendingTotal: number;
+}
+
+/** The numbers of the headline: one key for each number the Markdown headline states. */
+export interface HeadlineNumbers {
+  readonly merged: number;
+  readonly failed: number;
+  readonly leftForAHuman: number;
+  readonly hoursWorked: number;
+  readonly timeOnItemsMs: number;
+  readonly tirionUsageRuns: number;
+  readonly tirionUsageInputTokens: number;
+  readonly tirionUsageOutputTokens: number;
+  readonly tirionUsageResultFilesUnreadable: number;
+  readonly restartsSurvived: number;
+  readonly humanInputRequested: number;
+}
+
+/** An item of `reports/<date>.json`. Every key is always there; a value there is none of is null. */
+export interface ReportJsonItem {
+  readonly id: string;
+  /** The heading of the item in the Markdown: its title, or its id when it has none. */
+  readonly title: string;
+  readonly outcome: LedgerOutcome;
+  /** URL of the pull request; null when none was opened. */
+  readonly pr: string | null;
+  /** Milliseconds the item took; null when the run log saw no finish of it. */
+  readonly durationMs: number | null;
+  /** Why the item failed or needs a human; null for a merged item and when none was recorded. */
+  readonly reason: string | null;
+}
+
+/** `reports/<date>.json`: the facts of the Markdown report in a stable shape, for programs. */
+export interface ReportJson {
+  readonly schemaVersion: typeof REPORT_SCHEMA_VERSION;
+  readonly date: string;
+  readonly headline: HeadlineNumbers;
+  /** The items in the order of the Markdown: merged, left for a human, failed. */
+  readonly items: readonly ReportJsonItem[];
 }
 
 /** The parts of a report the Reporter agent writes. An empty part falls back to plain facts. */
@@ -212,8 +256,14 @@ function quoted(label: string, text: string | undefined): string[] {
   return text === undefined || text.trim() === "" ? [] : [`- ${label}:\n\n${quote(text)}`];
 }
 
+/** The text on one line, as a report states it; undefined for a text that is missing or blank. */
+function stated(text: string | undefined): string | undefined {
+  return oneLine(text ?? "") || undefined;
+}
+
 function line(label: string, text: string | undefined): string[] {
-  return text === undefined || text.trim() === "" ? [] : [`- ${label}: ${oneLine(text)}`];
+  const value = stated(text);
+  return value === undefined ? [] : [`- ${label}: ${value}`];
 }
 
 function itemLine(entry: LedgerEntry): string {
@@ -234,8 +284,13 @@ function usageLine(entry: LedgerEntry, usage: ReportFacts["usage"]): string {
   return `- Tirion usage: ${formatUsage(usage.get(entry.item) ?? NO_USAGE)}`;
 }
 
+/** What a report calls the item: its title, or its id when it has none. */
+function titleOf(entry: LedgerEntry): string {
+  return oneLine(entry.title ?? "") || entry.item;
+}
+
 function heading(entry: LedgerEntry): string {
-  return `### ${oneLine(entry.title ?? "") || entry.item}`;
+  return `### ${titleOf(entry)}`;
 }
 
 function gateOf(entry: LedgerEntry): string | undefined {
@@ -273,18 +328,46 @@ function section(title: string, body: readonly string[], none: string): string {
   return [`## ${title}`, ...(body.length === 0 ? [none] : body)].join("\n\n");
 }
 
+/** The numbers of the headline: the Markdown and the JSON both state these and no others. */
+export function headlineNumbers(facts: ReportFacts): HeadlineNumbers {
+  return {
+    merged: facts.merged.length,
+    failed: facts.failed.length,
+    leftForAHuman: facts.needsHuman.length,
+    hoursWorked: facts.hoursWorked,
+    timeOnItemsMs: facts.durationTotalMs,
+    tirionUsageRuns: facts.usageTotal.runs,
+    tirionUsageInputTokens: facts.usageTotal.inputTokens,
+    tirionUsageOutputTokens: facts.usageTotal.outputTokens,
+    tirionUsageResultFilesUnreadable: facts.usageTotal.skipped,
+    restartsSurvived: facts.restarts,
+    humanInputRequested: facts.humanInputs,
+  };
+}
+
+/** The Tirion usage of the shift, as the headline numbers hold it. */
+function headlineUsage(numbers: HeadlineNumbers): TirionUsage {
+  return {
+    runs: numbers.tirionUsageRuns,
+    inputTokens: numbers.tirionUsageInputTokens,
+    outputTokens: numbers.tirionUsageOutputTokens,
+    skipped: numbers.tirionUsageResultFilesUnreadable,
+  };
+}
+
 function headline(facts: ReportFacts): string {
+  const numbers = headlineNumbers(facts);
   return [
     "## Headline",
     "",
-    `- Merged: ${facts.merged.length}`,
-    `- Failed: ${facts.failed.length}`,
-    `- Left for a human: ${facts.needsHuman.length}`,
-    `- Hours worked: ${facts.hoursWorked.toFixed(1)}`,
-    `- Time on items: ${formatDuration(facts.durationTotalMs)}`,
-    `- Tirion usage: ${formatUsage(facts.usageTotal)}`,
-    `- Restarts survived: ${facts.restarts}`,
-    `- Human input requested: ${facts.humanInputs}`,
+    `- Merged: ${numbers.merged}`,
+    `- Failed: ${numbers.failed}`,
+    `- Left for a human: ${numbers.leftForAHuman}`,
+    `- Hours worked: ${numbers.hoursWorked.toFixed(1)}`,
+    `- Time on items: ${formatDuration(numbers.timeOnItemsMs)}`,
+    `- Tirion usage: ${formatUsage(headlineUsage(numbers))}`,
+    `- Restarts survived: ${numbers.restartsSurvived}`,
+    `- Human input requested: ${numbers.humanInputRequested}`,
   ].join("\n");
 }
 
@@ -359,4 +442,35 @@ export function renderReport(facts: ReportFacts, narrative: Partial<Narrative> =
     `## What the crew would do next\n\n${next}`,
   ];
   return `${parts.join("\n\n")}\n`;
+}
+
+/** The item as the JSON states it. A merged item has no reason: the Markdown states none either. */
+function jsonItem(entry: LedgerEntry, facts: ReportFacts): ReportJsonItem {
+  return {
+    id: entry.item,
+    title: titleOf(entry),
+    outcome: entry.outcome,
+    pr: stated(entry.pr) ?? null,
+    durationMs: facts.durations.get(entry.item) ?? null,
+    reason: entry.outcome === "merged" ? null : (stated(entry.reason) ?? null),
+  };
+}
+
+/** The facts of the Markdown report as an object, its items in the order of the Markdown. */
+export function reportJson(facts: ReportFacts): ReportJson {
+  const items = [...facts.merged, ...facts.needsHuman, ...facts.failed];
+  return {
+    schemaVersion: REPORT_SCHEMA_VERSION,
+    date: facts.date,
+    headline: headlineNumbers(facts),
+    items: items.map((entry) => jsonItem(entry, facts)),
+  };
+}
+
+/**
+ * The morning report as JSON, for programs: keys in a fixed order, two spaces of indent and a
+ * newline at the end. The same facts give the same text.
+ */
+export function renderReportJson(facts: ReportFacts): string {
+  return `${JSON.stringify(reportJson(facts), null, 2)}\n`;
 }

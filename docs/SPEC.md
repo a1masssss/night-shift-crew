@@ -105,6 +105,8 @@ The log is the proof of an unattended run: heartbeats show the process was alive
 
 The report is committed to the repo and, if `REPORT_ISSUE=1`, posted as a GitHub issue.
 
+Beside it the Reporter writes `reports/<date>.json` from the same facts, for dashboards: `schemaVersion`, `date`, the headline numbers, and each item with its id, title, outcome, PR, `durationMs` and reason. A value there is none of is `null`, and no key is ever left out. The shape is documented in the README.
+
 ## Memory
 
 The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.

@@ -14,6 +14,7 @@ import {
   qualityDetail,
   type ReportFacts,
   renderReport,
+  renderReportJson,
 } from "./report.ts";
 import type { Narrator } from "./roles/reporter.ts";
 import { type RunLogEntry, readRunLog } from "./runlog.ts";
@@ -100,10 +101,11 @@ export function reportIssueTitle(facts: ReportFacts): string {
 
 /**
  * The Reporter: gathers the facts of a run from the ledger, the run log, the backlog and
- * SonarQube, has the Reporter agent word the night, and writes `reports/<date>.md`. The report
- * is committed and pushed and, when asked for, posted as a GitHub issue.
+ * SonarQube, has the Reporter agent word the night, and writes `reports/<date>.md` and, beside
+ * it, the same facts for programs as `reports/<date>.json`. The Markdown report is committed and
+ * pushed and, when asked for, posted as a GitHub issue.
  *
- * Writing it twice is safe: the file is replaced, an unchanged file makes no commit, and the
+ * Writing it twice is safe: the files are replaced, an unchanged file makes no commit, and the
  * issue of the run is updated, not opened again.
  */
 export class Reporter {
@@ -174,8 +176,9 @@ export class Reporter {
   }
 
   /**
-   * Writes the report of the run and returns its path. The file is written first: a commit, a
-   * push or an issue that fails afterwards throws, and the report is on disk all the same.
+   * Writes the report of the run, as Markdown and as JSON from the same facts, and returns the
+   * path of the Markdown. The files are written first: a commit, a push or an issue that fails
+   * afterwards throws, and the report is on disk all the same.
    */
   async write(run: RunState): Promise<string> {
     const { dir, publish, github, log } = this.#options;
@@ -184,6 +187,7 @@ export class Reporter {
     const report = renderReport(facts, narrative);
     const path = join(dir, `${facts.date}.md`);
     writeFileAtomic(path, report);
+    writeFileAtomic(join(dir, `${facts.date}.json`), renderReportJson(facts));
     log?.("report.written", {
       role: "reporter",
       detail: {
