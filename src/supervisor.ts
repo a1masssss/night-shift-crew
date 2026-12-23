@@ -3,9 +3,11 @@ import type { BranchRemover } from "./branches.ts";
 import { shiftBudget } from "./budget.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { DEFAULT_LIMITS } from "./config.ts";
+import { type FlakyCheck, unrecordedFlaky } from "./flaky.ts";
 import type { GivenUpCommenter } from "./issue-comment.ts";
 import { type BacklogItem, isBacklogItem, itemFromJson } from "./item.ts";
 import type { Ledger, LedgerEntry } from "./ledger.ts";
+import { flakyLesson, type Lesson } from "./memory.ts";
 import type { RunNotifier } from "./notify.ts";
 import { holdWhilePaused, type PauseCheck } from "./pause.ts";
 import {
@@ -187,6 +189,12 @@ export interface SupervisorOptions {
    * nothing for the item or the run.
    */
   readonly deleteBranch?: BranchRemover;
+  /**
+   * Keeps the lesson of a check that failed and then passed on the same commit
+   * (`CrewMemory.remember`). Without it a flaky check is logged and no lesson is kept, and one
+   * that fails is logged and changes nothing for the item or the run.
+   */
+  readonly remember?: (lesson: Lesson) => Promise<unknown>;
   /** The clock. @default the wall clock */
   readonly now?: () => Date;
   readonly sleep?: StoppableSleep;
@@ -502,20 +510,56 @@ export class Supervisor {
   }
 
   async #runOne(item: BacklogItem): Promise<void> {
-    let ended: Ended;
-    try {
-      const result = await this.#options.runItem(item, this.#drain.signal);
-      // Drained: the checkpoint stays, and the item goes on at the next start.
-      if (result.status === "interrupted") return;
-      ended = result.entry ?? { outcome: "failed" };
-    } catch (error) {
-      ended = this.#crashed(item, error);
-    }
+    const ended = await this.#ended(item);
+    // However the run ended, also drained: what its checks showed so far is in the log.
+    await this.#recordFlaky(item);
+    // Drained: the checkpoint stays, and the item goes on at the next start.
+    if (!ended) return;
     this.#items += 1;
     this.#failures = ended.outcome === "failed" ? this.#failures + 1 : 0;
     if (ended.outcome === "needs-human") await this.#givenUp(item, ended);
     await this.#deleteBranch(item, ended);
     if (this.#failures >= FAILURE_STREAK && this.#open()) await this.#idle();
+  }
+
+  /** How the workflow run of an item ended; undefined for a run that was drained. */
+  async #ended(item: BacklogItem): Promise<Ended | undefined> {
+    try {
+      const result = await this.#options.runItem(item, this.#drain.signal);
+      if (result.status === "interrupted") return undefined;
+      return result.entry ?? { outcome: "failed" };
+    } catch (error) {
+      return this.#crashed(item, error);
+    }
+  }
+
+  /**
+   * Records the flaky checks of an item: every local check and GitHub check that, in the verify
+   * and gate results of the item in the run log, failed and then passed on the same commit. Each
+   * gets its lesson and then one `check.flaky`, and a check the log holds one of is left alone,
+   * so neither a second pass nor a restart records it twice. The crew only observes: no check is
+   * run again for it, and no verdict changes.
+   */
+  async #recordFlaky(item: BacklogItem): Promise<void> {
+    const { log } = this.#options;
+    for (const flaky of unrecordedFlaky(log.entries(), item.id)) {
+      await this.#keepFlakyLesson(item, flaky);
+      log.append("check.flaky", { item: item.id, role: "supervisor", detail: { ...flaky } });
+    }
+  }
+
+  /** The lesson of a flaky check. The item does not depend on it: a store that throws is logged. */
+  async #keepFlakyLesson(item: BacklogItem, flaky: FlakyCheck): Promise<void> {
+    try {
+      await this.#options.remember?.(flakyLesson(flaky, item));
+    } catch (error) {
+      const failure = `The lesson of the flaky ${flaky.source} check ${flaky.check} was not kept: ${errorText(error)}`;
+      this.#options.log.append("notify.failed", {
+        item: item.id,
+        role: "supervisor",
+        detail: { kind: "flaky-lesson", error: failure },
+      });
+    }
   }
 
   /**

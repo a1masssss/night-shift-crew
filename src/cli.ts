@@ -297,6 +297,7 @@ async function runShift(ctx: CliContext, shift: Shift): Promise<SupervisorResult
       notifier: shiftNotifier(ctx, shift, crew.ledger, write),
       issueComment: crew.issueComment,
       deleteBranch: crew.deleteBranch,
+      remember: crew.remember,
       now: ctx.now,
       ...(ctx.sleep ? { sleep: ctx.sleep } : {}),
       ...(ctx.timers ? { timers: ctx.timers } : {}),

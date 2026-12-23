@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type GateReading,
+  gateEvidence,
   gateFindings,
   gateSummary,
   gateVerdict,
@@ -172,6 +173,32 @@ test("the findings list the failed checks and what SonarQube holds against the p
       "- src/exec.ts:3 [HIGH typescript:S4721] Make sure this command is safe.",
     ].join("\n"),
   );
+});
+
+test("what a verdict was measured on is the commit of the analysis and of each check itself", () => {
+  const stale = { ...check("lint", "failed"), sha: "older" };
+  const fresh = { ...check("build", "passed"), sha: SHA };
+
+  // The analysis names the commit; each check keeps its own, whatever the head is.
+  assert.deepEqual(gateEvidence(reading("OK", [stale, check("docs", "pending")])), {
+    sha: SHA,
+    checks: [
+      { name: "lint", state: "failed", sha: "older" },
+      { name: "docs", state: "pending" },
+    ],
+  });
+  // Without an analysis, the one commit the checks ran on.
+  assert.equal(gateEvidence(reading(undefined, [fresh, check("docs", "passed")])).sha, SHA);
+  assert.equal(gateEvidence(reading(undefined, [fresh, { ...fresh, name: "test" }])).sha, SHA);
+  // Checks of two commits, checks that name none, and no check at all name no commit.
+  assert.equal(gateEvidence(reading(undefined, [stale, fresh])).sha, undefined);
+  assert.deepEqual(gateEvidence(reading(undefined, [check("docs", "passed")])), {
+    checks: [{ name: "docs", state: "passed" }],
+  });
+  assert.deepEqual(gateEvidence(reading(undefined)), { checks: [] });
+  // An analysis that names no commit leaves it to the checks.
+  const unnamed = { headSha: SHA, checks: [fresh], analysis: { pullRequest: 7, status: "OK" } };
+  assert.equal(gateEvidence(unnamed).sha, SHA);
 });
 
 test("findings leave out what there is nothing to say about", () => {

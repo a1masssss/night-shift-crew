@@ -269,6 +269,58 @@ test("verify keeps the end of a long output", async (t) => {
   assert.match(String(result.output), /^…x+THE END$/);
 });
 
+test("verify hands on the commit the checks ran on, when the workspace names one", async (t) => {
+  const { options } = taskFixture(tempDir(t));
+  const checkedOn = (sha?: string) => ({
+    ...options.deps,
+    workspace: {
+      ...options.deps.workspace,
+      check: async () => ({ passed: true, output: "ok", ...(sha === undefined ? {} : { sha }) }),
+    },
+  });
+  const input = { item, code: { worktree: "/w" } };
+
+  assert.deepEqual(await verifyStep(checkedOn("abc1234"), input), {
+    passed: true,
+    output: "ok",
+    sha: "abc1234",
+  });
+  // A worktree with changes: the workspace names no commit, and neither does the step.
+  assert.deepEqual(await verifyStep(checkedOn(), input), { passed: true, output: "ok" });
+});
+
+test("gate logs the commit and the checks its verdict was measured on, and no more than it was told", async (t) => {
+  const { runLog, options } = taskFixture(tempDir(t), { script: { gate: [false] } });
+  const checks = [
+    { name: "lint", state: "failed", sha: "abc1234" },
+    { name: "docs", state: "passed" },
+  ] as const;
+  const measured = {
+    ...options.deps,
+    gatekeeper: {
+      ...options.deps.gatekeeper,
+      gate: async () => ({ green: false, summary: "red", findings: "f", sha: "abc1234", checks }),
+    },
+    // A miss of the changed-lines condition keeps what the Gatekeeper's verdict was measured on.
+    changedCoverage: async () => ({ passed: false, summary: "uncovered", findings: "lines" }),
+  };
+  const input = { item, code: { worktree: "/w" }, pr: { number: 7, url: "u" } };
+
+  const result = await gateStep(measured, input);
+  await gateStep(options.deps, input);
+
+  // The state of the workflow keeps the verdict alone.
+  assert.deepEqual(result, { green: false, summary: "red; uncovered", findings: "f\n\nlines" });
+  assert.deepEqual(
+    runLog.entries().map((entry) => entry.detail),
+    [
+      { pr: 7, summary: "red; uncovered", sha: "abc1234", checks: checks.map((c) => ({ ...c })) },
+      // A Gatekeeper that names neither, as the lines of an older log.
+      { pr: 7, summary: "Quality gate failed" },
+    ],
+  );
+});
+
 test("gate and merge need the pull request of open_pr", async (t) => {
   const { options } = taskFixture(tempDir(t));
 

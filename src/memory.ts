@@ -1,7 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { FileMemoryStore, type MemoryRecord } from "@future-agi/omega-memory";
+import { type CheckSource, type FlakyCheck, shortSha } from "./flaky.ts";
 import { NO_VERDICT } from "./gate.ts";
+import type { BacklogItem } from "./item.ts";
 import { CAUSE_TEXT, type Learned } from "./steps.ts";
 
 /** The file of the lessons in the memory directory, `.nightshift/memory` in production. */
@@ -10,7 +12,10 @@ export const MEMORY_FILE = "lessons.json";
 /** On every lesson of the crew. */
 export const LESSON_TAG = "lesson";
 
-/** On the lesson of a gate that gave no verdict in time: a check that is slow or flaky. */
+/**
+ * On the lesson of a check that failed and then passed on the same commit (`flakyLesson`), and on
+ * the one of a gate that gave no verdict in time: a check that is slow or flaky.
+ */
 export const FLAKY_TAG = "flaky-check";
 
 /** On a convention of the repository that a merged item followed (`recordConventions`). */
@@ -69,6 +74,27 @@ export function lessonOf(learned: Learned): Lesson | undefined {
       ...(flaky ? [FLAKY_TAG] : []),
     ],
     importance: fixed ? 0.6 : 0.8,
+  };
+}
+
+/** Where a check ran, as a lesson says it. */
+const SOURCE_NAMES: Record<CheckSource, string> = { local: "local", github: "GitHub" };
+
+/**
+ * The lesson of a flaky check, seen while the crew worked on `item`: its name, where it ran and
+ * the commit it failed and then passed on. Its key is the check and the commit, so the check is
+ * kept once however often the supervisor comes by it.
+ */
+export function flakyLesson(flaky: FlakyCheck, item: BacklogItem): Lesson {
+  const { check, source, sha } = flaky;
+  return {
+    key: `flaky:${source}:${check}:${sha}`,
+    content: [
+      `The ${SOURCE_NAMES[source]} check "${check}" is flaky: it failed and then passed on commit ${shortSha(sha)} with nothing changed in between.`,
+      `Seen on the ${item.source} item "${item.title}". A failure of this check alone does not show that a change is wrong.`,
+    ].join("\n"),
+    tags: [LESSON_TAG, FLAKY_TAG, source],
+    importance: 0.7,
   };
 }
 

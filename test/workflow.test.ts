@@ -7,7 +7,7 @@ import { Ledger } from "../src/ledger.ts";
 import { CrewMemory } from "../src/memory.ts";
 import type { RebaseResult } from "../src/rebase.ts";
 import { PLANNER_AGENT_ID } from "../src/roles/planner.ts";
-import { runTask, STEP_ROLES, stepDuration, TASK_STEPS } from "../src/workflow.ts";
+import { runTask, STEP_ROLES, stepDuration, TASK_STEPS, verifiedOf } from "../src/workflow.ts";
 import type { Workspace } from "../src/worktree.ts";
 import {
   BRIEF,
@@ -147,6 +147,52 @@ test("failed local checks go back to code with the output, in the same session",
   assert.match(String(second?.prompt), /`npm run check` fails on your branch.*\ncheck failure 1/);
   assert.equal(ledger.get("todo-1")?.outcome, "merged");
   assert.equal(ledger.get("todo-1")?.reviseRounds, 1);
+});
+
+test("the step.finished of verify says what the local checks found, and on which commit", async (t) => {
+  // The checks fail and then pass on one commit, and a third time on a worktree with changes.
+  const { runLog, options } = taskFixture(tempDir(t), {
+    script: { verify: [false, true], verifySha: [HEAD, HEAD], gate: [false] },
+  });
+
+  await runTask(options);
+
+  const finished = runLog.entries().filter((entry) => entry.event === "step.finished");
+  assert.deepEqual(
+    finished
+      .filter((entry) => entry.detail?.step === "verify")
+      .map(({ detail }) => ({ passed: detail?.passed, sha: detail?.sha })),
+    [
+      { passed: false, sha: HEAD },
+      { passed: true, sha: HEAD },
+      { passed: true, sha: undefined },
+    ],
+  );
+  // No other step says so.
+  const others = finished.filter((entry) => entry.detail?.step !== "verify");
+  assert.equal(others.length > 0, true);
+  for (const { detail } of others) {
+    assert.equal(detail && ("passed" in detail || "sha" in detail), false);
+  }
+});
+
+test("only a verify step that ended with a result says what the checks found", () => {
+  const step = (nodeId: string, output?: unknown) =>
+    ({ nodeId, output }) as unknown as Parameters<typeof verifiedOf>[0];
+
+  assert.deepEqual(verifiedOf(step("verify", { content: { passed: true, sha: HEAD } })), {
+    passed: true,
+    sha: HEAD,
+  });
+  assert.deepEqual(verifiedOf(step("verify", { content: { passed: false, sha: 7 } })), {
+    passed: false,
+  });
+  assert.deepEqual(verifiedOf(step("code", { content: { passed: true, sha: HEAD } })), {});
+  // A step that threw has no output, and one that answered something else has no result.
+  assert.deepEqual(verifiedOf(step("verify")), {});
+  assert.deepEqual(verifiedOf(step("verify", { content: "passed" })), {});
+  assert.deepEqual(verifiedOf(step("verify", { content: { output: "ok" } })), {});
+  assert.deepEqual(verifiedOf(undefined), {});
 });
 
 test("a red gate hands the findings to the coder and reuses the pull request", async (t) => {

@@ -39,6 +39,8 @@ export const RUN_EVENTS = [
   "pr.summary.failed",
   // And the notifier: a message the webhook did not take.
   "notify.failed",
+  // A check that failed and then passed on the same commit, with nothing changed in between.
+  "check.flaky",
 ] as const;
 
 export type RunEvent = (typeof RUN_EVENTS)[number];

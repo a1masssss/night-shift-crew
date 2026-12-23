@@ -34,6 +34,11 @@ export interface Check {
   /** GitHub's own word for the result, such as `failure` or `in_progress`. */
   readonly result: string;
   readonly url?: string;
+  /**
+   * The commit the check ran on, as GitHub names it on the check itself (`head_sha` of a check
+   * run, `sha` of the combined status). Left out when GitHub names none.
+   */
+  readonly sha?: string;
 }
 
 export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
@@ -223,28 +228,37 @@ function urlOf(value: unknown): { url?: string } {
   return url === "" ? {} : { url };
 }
 
+function shaOf(value: unknown): { sha?: string } {
+  const sha = asString(value);
+  return sha === "" ? {} : { sha };
+}
+
 function checkRunOf(run: Record<string, unknown>): Check {
   const conclusion = asString(run.conclusion);
+  const ranOn = shaOf(run.head_sha);
   if (run.status !== "completed") {
-    return { name: asString(run.name), state: "pending", result: asString(run.status) };
+    return { name: asString(run.name), state: "pending", result: asString(run.status), ...ranOn };
   }
   return {
     name: asString(run.name),
     state: PASSED_CONCLUSIONS.includes(conclusion) ? "passed" : "failed",
     result: conclusion,
     ...urlOf(run.html_url),
+    ...ranOn,
   };
 }
 
 const STATUS_STATES: Record<string, CheckState> = { success: "passed", pending: "pending" };
 
-function commitStatusOf(status: Record<string, unknown>): Check {
+/** A commit status, on the commit the combined status that lists it is of. */
+function commitStatusOf(status: Record<string, unknown>, commit: unknown): Check {
   const result = asString(status.state);
   return {
     name: asString(status.context),
     state: STATUS_STATES[result] ?? "failed",
     result,
     ...urlOf(status.target_url),
+    ...shaOf(commit),
   };
 }
 
@@ -339,9 +353,10 @@ export class GitHubClient {
       this.#api.get(`${commit}/check-runs`, PAGE),
       this.#api.get(`${commit}/status`, PAGE),
     ]);
+    const combined = asRecord(statuses);
     return [
       ...asRecords(asRecord(runs).check_runs).map(checkRunOf),
-      ...asRecords(asRecord(statuses).statuses).map(commitStatusOf),
+      ...asRecords(combined.statuses).map((status) => commitStatusOf(status, combined.sha)),
     ];
   }
 

@@ -213,8 +213,24 @@ function briefOf(
 }
 
 /**
+ * What a finished `verify` step says of the local checks on its `step.finished`: whether they
+ * passed and, when the worktree was clean, the commit they ran on. Nothing for another step, or a
+ * `verify` that ended without a result.
+ */
+export function verifiedOf(step: AgentWorkflowStepResult | undefined): JsonObject {
+  if (step?.nodeId !== "verify" || !isRecord(step.output)) return {};
+  const { content } = step.output;
+  if (!isRecord(content) || typeof content.passed !== "boolean") return {};
+  return {
+    passed: content.passed,
+    ...(typeof content.sha === "string" ? { sha: content.sha } : {}),
+  };
+}
+
+/**
  * Writes the workflow's step events to the run log as `step.started` and `step.finished`. On the
- * way the brief of the `plan` step is kept as a file, and its start goes on the line.
+ * way the brief of the `plan` step is kept as a file, and its start goes on the line; the line of
+ * the `verify` step says what the local checks found, and on which commit.
  */
 function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandler {
   return (event: AgentWorkflowStreamEvent) => {
@@ -226,7 +242,13 @@ function stepLogger(item: string, deps: TaskDeps): AgentWorkflowStreamEventHandl
     } else if (event.kind === "workflow.step.finished" || event.kind === "workflow.step.failed") {
       const status = event.step?.status ?? "failed";
       const brief = briefOf(deps, item, event.step);
-      const detail = { step, status, ...stepDuration(event.step), ...brief };
+      const detail = {
+        step,
+        status,
+        ...stepDuration(event.step),
+        ...brief,
+        ...verifiedOf(event.step),
+      };
       deps.log("step.finished", { ...fields, detail });
     }
   };

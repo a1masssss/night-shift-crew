@@ -2,6 +2,7 @@ import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 import type { NightshiftConfig, Secrets } from "./config.ts";
 import {
   type GateReading,
+  gateEvidence,
   gateFindings,
   gateSummary,
   gateVerdict,
@@ -321,7 +322,12 @@ export class CrewGatekeeper implements Gatekeeper {
       const { reading, failure } = await this.#poll(request.pr.number);
       const verdict = reading ? gateVerdict(reading) : "pending";
       if (reading && verdict === "green") {
-        return { green: true, summary: gateSummary(reading), findings: "" };
+        return {
+          green: true,
+          summary: gateSummary(reading),
+          findings: "",
+          ...gateEvidence(reading),
+        };
       }
       if (reading && verdict === "red") return this.#red(request.item, request.pr, reading);
       last = reading ?? last;
@@ -338,6 +344,7 @@ export class CrewGatekeeper implements Gatekeeper {
       green: false,
       summary: timeoutSummary(last, gateTimeoutMs),
       findings: timeoutFindings(last, gateTimeoutMs),
+      ...gateEvidence(last),
     };
   }
 
@@ -350,6 +357,7 @@ export class CrewGatekeeper implements Gatekeeper {
       green: false,
       summary,
       findings: await this.#reviewed({ item, pr: pr.number, summary, findings }),
+      ...gateEvidence(reading),
     };
   }
 

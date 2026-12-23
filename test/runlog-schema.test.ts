@@ -11,6 +11,7 @@ const SRC = fileURLToPath(new URL("../src", import.meta.url));
 
 const ITEM = "todo-1";
 const PR_URL = "https://github.com/acme/app/pull/7";
+const SHA = "abc1234def5678";
 const SUPERVISOR = { role: "supervisor" } as const;
 const CODER = { item: ITEM, role: "coder" } as const;
 const GATEKEEPER = { item: ITEM, role: "gatekeeper" } as const;
@@ -33,8 +34,24 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
     detail: { label: "round-0", attempt: 1, status: "succeeded", exitCode: 0, session: "s-1" },
   },
   "pr.opened": { ...GATEKEEPER, detail: { number: 7, url: PR_URL } },
-  "gate.passed": { ...GATEKEEPER, detail: { pr: 7, summary: "The quality gate passed" } },
-  "gate.failed": { ...GATEKEEPER, detail: { pr: 7, summary: "Coverage on new code is 61%" } },
+  "gate.passed": {
+    ...GATEKEEPER,
+    detail: {
+      pr: 7,
+      summary: "The quality gate passed",
+      sha: SHA,
+      checks: [{ name: "check", state: "passed", sha: SHA }],
+    },
+  },
+  "gate.failed": {
+    ...GATEKEEPER,
+    detail: {
+      pr: 7,
+      summary: "Coverage on new code is 61%",
+      sha: SHA,
+      checks: [{ name: "lint", state: "failed" }],
+    },
+  },
   "pr.merged": { ...GATEKEEPER, detail: { number: 7, url: PR_URL } },
   "item.finished": {
     ...SUPERVISOR,
@@ -61,6 +78,11 @@ const SAMPLES: Readonly<Record<string, RunLogFields>> = {
   },
   "pr.summary.failed": { ...GATEKEEPER, detail: { pr: 7, error: "GitHub answered 503" } },
   "notify.failed": { ...SUPERVISOR, detail: { kind: "end", error: "the webhook answered 500" } },
+  "check.flaky": {
+    ...SUPERVISOR,
+    item: ITEM,
+    detail: { check: "lint", source: "github", sha: SHA },
+  },
 };
 
 /** One line of a run log, as text. */
@@ -114,6 +136,18 @@ test("a field an event may leave out is not asked for", () => {
       role: "planner",
       detail: { step: "plan", status: "succeeded", brief: "", briefError: "Error: ENOSPC" },
     }),
+    // The verify step: what the local checks said, with their commit only for a clean worktree.
+    sample("step.finished", {
+      role: "gatekeeper",
+      detail: { step: "verify", status: "succeeded", durationMs: 9, passed: true, sha: SHA },
+    }),
+    sample("step.finished", {
+      role: "gatekeeper",
+      detail: { step: "verify", status: "succeeded", durationMs: 9, passed: false },
+    }),
+    // A verdict of the gate in a log written before it named its commit and its checks.
+    sample("gate.passed", { detail: { pr: 7, summary: "The quality gate passed" } }),
+    sample("gate.failed", { detail: { pr: 7, summary: "Coverage on new code is 61%" } }),
     line("run.finished", { ...SUPERVISOR, detail: { items: 0 } }),
     line("backlog.scanned", { role: "scout", detail: { items: 0, pending: 0 } }),
     line("worktree.cleanup.failed", { ...SUPERVISOR, detail: { error: "Not a worktree" } }),

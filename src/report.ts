@@ -1,5 +1,6 @@
 import type { JsonObject } from "@future-agi/omega-core";
 import { durationsOf, formatDuration, itemDurations, totalDuration } from "./duration.ts";
+import { flakyOf, shortSha } from "./flaky.ts";
 import type { BacklogItem } from "./item.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
 import { isRestart, type Restart, restartLine, restartTimeline } from "./restarts.ts";
@@ -91,6 +92,11 @@ export interface ReportFacts {
    * order the step names first appear in the log, without the time between a kill and the restart.
    */
   readonly stepDurations: readonly StepStats[];
+  /**
+   * The checks that failed and then passed on the same commit, from the `check.flaky` lines of the
+   * log: one line of the report each, with no line twice, in the order of `localeCompare`.
+   */
+  readonly flakyChecks: readonly string[];
   /** The first items waiting in the backlog, and how many wait in all. */
   readonly pending: readonly BacklogItem[];
   readonly pendingTotal: number;
@@ -206,6 +212,23 @@ function qualityTrend(input: ReportInput): ReportFacts["quality"] {
   return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
 }
 
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** A `check.flaky` line as a line of the report: the check, where it ran, the commit and the item. */
+function flakyLine(entry: RunLogEntry): string[] {
+  const flaky = flakyOf(entry);
+  if (flaky === undefined || entry.item === undefined) return [];
+  const check = `\`${oneLine(flaky.check)}\` (${flaky.source})`;
+  return [`- ${check} on \`${shortSha(flaky.sha)}\`, item \`${entry.item}\``];
+}
+
+/** The flaky checks of a run log as the report lists them: no line twice, sorted by their text. */
+export function flakyLines(entries: readonly RunLogEntry[]): string[] {
+  return [...new Set(entries.flatMap(flakyLine))].sort((a, b) => a.localeCompare(b));
+}
+
 /** Gathers the facts of a report. The items are the ones that finished since the run started. */
 export function collectFacts(input: ReportInput): ReportFacts {
   const { run, entries } = input;
@@ -240,13 +263,10 @@ export function collectFacts(input: ReportInput): ReportFacts {
     needsHuman: ended("needs-human"),
     quality: qualityTrend(input),
     stepDurations: stepStats(entries),
+    flakyChecks: flakyLines(entries),
     pending: input.pending.slice(0, PENDING_LISTED),
     pendingTotal: input.pending.length,
   };
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
 }
 
 /** A text as a quote inside a list item, cut when it is long. */
@@ -384,6 +404,12 @@ function restartsSection(restarts: readonly Restart[]): string[] {
   return [["## Restarts", "", ...restarts.map(restartLine)].join("\n")];
 }
 
+/** The flaky checks of the shift, one line each; no section for a shift that saw none. */
+function flakySection(lines: readonly string[]): string[] {
+  if (lines.length === 0) return [];
+  return [["## Flaky checks", "", ...lines].join("\n")];
+}
+
 function shown(value: number | undefined, unit = ""): string {
   return value === undefined ? "n/a" : `${Math.round(value * 10) / 10}${unit}`;
 }
@@ -417,6 +443,7 @@ export function renderFacts(facts: ReportFacts): string {
     section("Merged", merged, "Nothing was merged."),
     section("Needs a human", unfinished(facts.needsHuman), "Nothing was left for a human."),
     section("Failed", unfinished(facts.failed), "Nothing failed."),
+    ...flakySection(facts.flakyChecks),
     qualityTable(facts.quality),
     stepDurationsSection(facts.stepDurations),
   ].join("\n\n");

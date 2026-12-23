@@ -17,7 +17,7 @@ import { GitHubClient } from "./github.ts";
 import type { Fetch, Sleep } from "./http.ts";
 import { commentOnGivenUpIssue, type GivenUpCommenter } from "./issue-comment.ts";
 import { Ledger } from "./ledger.ts";
-import { CrewMemory } from "./memory.ts";
+import { CrewMemory, type Lesson } from "./memory.ts";
 import type { PublishFile } from "./publish.ts";
 import { rebaseOntoMain } from "./rebase.ts";
 import { Reporter } from "./reporter.ts";
@@ -136,6 +136,8 @@ export interface Crew {
   readonly issueComment: GivenUpCommenter;
   /** Deletes the remote branch of an item that was merged or left for a human. */
   readonly deleteBranch: BranchRemover;
+  /** Keeps a lesson in the crew's memory, such as the one of a flaky check; once for each key. */
+  readonly remember: (lesson: Lesson) => Promise<boolean>;
   /** Releases what the crew holds, such as the subagent supervisor. */
   dispose(): void;
 }
@@ -327,6 +329,7 @@ export function createCrew(setup: CrewSetup): Crew {
     reporter: crewReporter(setup, { tirionDir: paths.tirion, github, ledger, scout, providers }),
     issueComment: (item, end) => commentOnGivenUpIssue({ github, item, end, log: setup.log }),
     deleteBranch: (item) => deleteItemBranch({ github, item, log: setup.log }),
+    remember: (lesson) => memory.remember(lesson),
     dispose: tirion.dispose,
   };
 }

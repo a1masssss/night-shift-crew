@@ -18,6 +18,44 @@ export interface GateReading {
 
 export type GateVerdict = "green" | "red" | "pending";
 
+/** A GitHub check as a verdict of the gate lists it: its name, its state and the commit it ran on. */
+export type GateCheck = Pick<Check, "name" | "state" | "sha">;
+
+/** What a verdict of the gate was measured on, for the run log. */
+export interface GateEvidence {
+  /**
+   * The commit the verdict was measured on: the one SonarQube analysed, or else the one commit the
+   * checks ran on. Left out when the analysis names none and the checks name none, or several.
+   */
+  readonly sha?: string;
+  /** The GitHub checks of the reading, each with the commit GitHub names on the check itself. */
+  readonly checks: readonly GateCheck[];
+}
+
+function listed(check: Check): GateCheck {
+  return {
+    name: check.name,
+    state: check.state,
+    ...(check.sha === undefined ? {} : { sha: check.sha }),
+  };
+}
+
+/**
+ * What a reading was measured on. The commits are the ones the analysis and the checks name
+ * themselves, never the head of the pull request or of the local branch: a check run GitHub still
+ * lists from the commit before keeps the commit it ran on.
+ */
+export function gateEvidence(reading: GateReading): GateEvidence {
+  const sha = reading.analysis?.sha ?? commitOf(reading.checks);
+  return { ...(sha === undefined ? {} : { sha }), checks: reading.checks.map(listed) };
+}
+
+/** The commit the checks ran on, when those that name one all name the same. */
+function commitOf(checks: readonly Check[]): string | undefined {
+  const named = new Set(checks.flatMap((check) => (check.sha === undefined ? [] : [check.sha])));
+  return named.size === 1 ? [...named][0] : undefined;
+}
+
 /**
  * The quality gate of the head commit. An analysis of an older commit says nothing about the
  * head, so it reads as pending until SonarQube has analysed the head itself.
