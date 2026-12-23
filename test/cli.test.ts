@@ -360,6 +360,32 @@ test("start gives the shift the budget of Tirion runs of the limits, counted in 
   assert.equal(fixture.setups[0]?.config.limits.shiftTirionRuns, budget);
 });
 
+test("start gives the shift the last start minutes of the limits: no item starts that close to the end time", async (t) => {
+  const lastStartMinutes = 30;
+  const fixture = setup(t, { limits: { lastStartMinutes } });
+  const { context, out, store, events, dir, setTime } = fixture;
+  // The run an earlier process left, taken up again ten minutes before its end time.
+  const run = openRun(store, "07:00", new Date(EVENING)).state;
+  setTime(Date.parse(run.endAt) - 10 * 60_000);
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  // No scan and no item: the crew idles to the end time and the run closes with its report.
+  assert.deepEqual(events(run.runId), [
+    "run.resumed",
+    "run.winding_down",
+    "report.written",
+    "run.finished",
+  ]);
+  const logged = readRunLog(join(dir, "runs", `${run.runId}.jsonl`));
+  assert.deepEqual(logged.find((entry) => entry.event === "run.winding_down")?.detail, {
+    lastStartMinutes,
+  });
+  assert.equal(store.load()?.finishedAt, run.endAt);
+  assert.match(String(out.at(-1)), /finished; items done in this process: 0\.$/);
+  assert.equal(fixture.setups[0]?.config.limits.lastStartMinutes, lastStartMinutes);
+});
+
 test("a run found after its end time is closed, and a new one starts", async (t) => {
   const { context, out, store, events, setTime } = setup(t);
   const stale = openRun(store, "07:00", new Date(EVENING)).state;

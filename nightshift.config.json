@@ -19,6 +19,7 @@
     "gatePollSeconds": 30,
     "maxSupersteps": 128,
     "idleSleepSeconds": 300,
+    "lastStartMinutes": 20,
     "findingsMaxChars": 12000,
     "longFileLines": 300,
     "maxFunctionParameters": 4

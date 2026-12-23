@@ -110,6 +110,32 @@ test("a budget of Tirion runs that is not a positive whole number is rejected", 
   }
 });
 
+test("no item starts in the last 20 minutes before the end time unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.lastStartMinutes, 20);
+  assert.equal(parseConfig(minimal).limits.lastStartMinutes, 20);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.lastStartMinutes, 20);
+  const custom = parseConfig({ ...minimal, limits: { lastStartMinutes: 45 } });
+  assert.equal(custom.limits.lastStartMinutes, 45);
+  assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, lastStartMinutes: 45 });
+});
+
+test("0 last start minutes are accepted: they turn the window off", () => {
+  const config = parseConfig({ ...minimal, limits: { lastStartMinutes: 0 } });
+
+  assert.equal(config.limits.lastStartMinutes, 0);
+  assert.deepEqual(config.limits, { ...DEFAULT_LIMITS, lastStartMinutes: 0 });
+});
+
+test("last start minutes that are not a whole number of 0 or more are rejected", () => {
+  for (const lastStartMinutes of [-1, -20, 1.5, "20", "never", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { lastStartMinutes } }),
+      ["limits.lastStartMinutes must be a non-negative integer"],
+      JSON.stringify(lastStartMinutes),
+    );
+  }
+});
+
 test("the findings of a revise round are capped at 12000 characters unless the limits say otherwise", () => {
   assert.equal(DEFAULT_LIMITS.findingsMaxChars, 12000);
   assert.equal(parseConfig(minimal).limits.findingsMaxChars, 12000);
