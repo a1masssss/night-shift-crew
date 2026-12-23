@@ -279,13 +279,13 @@ const TODO_TEST = readFileSync(
 
 /**
  * A source file one line longer than a file may be by default, whose first line exports a
- * function with no doc comment.
+ * function with no doc comment and one parameter more than a function may have by default.
  */
-const LONG_FILE = `export function list() {}\n${"export {};\n".repeat(300)}`;
+const LONG_FILE = `export function list(a: 1, b: 2, c: 3, d: 4, e: 5) {}\n${"export {};\n".repeat(300)}`;
 
 /**
  * The checkout's files: one test file, a copy of it in a worktree of the crew, and one source
- * file that is too long and has an undocumented export.
+ * file that is too long, has an undocumented export and a function with too many parameters.
  */
 function fakeFiles() {
   const repo = resolve("/repo");
@@ -308,7 +308,7 @@ function fakeFiles() {
 }
 
 /**
- * The target repository as the nine sources see it: two APIs, two programs, a report and the
+ * The target repository as the ten sources see it: two APIs, two programs, a report and the
  * files of the checkout.
  */
 function fakeTarget() {
@@ -394,10 +394,15 @@ test("the scout of a configuration scans every enabled source", async () => {
       [3, "skipped-tests", "Enable 1 test marked skip or todo in test/list.test.ts"],
       [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
       [4, "long-files", "Split src/list.ts along its responsibilities"],
+      [
+        4,
+        "too-many-parameters",
+        "Group the parameters of 1 function in src/list.ts into an options object",
+      ],
       [5, "undocumented-exports", "Add doc comments to 1 export in src/list.ts"],
     ],
   );
-  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 9);
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 10);
   assert.match(
     String(backlog.items.find((found) => found.id === "github-ci-5-abc123")?.detail),
     /Failed jobs: test$/,
@@ -414,10 +419,11 @@ test("the scout of a configuration scans every enabled source", async () => {
     ],
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
-  // The copy in the crew's worktrees directory is not read, and the source file is read twice:
-  // for its length and for its exports.
+  // The copy in the crew's worktrees directory is not read, and the source file is read three
+  // times: for its length, for its exports and for its functions.
   assert.deepEqual(read, [
     join(resolve("/repo"), "test", "list.test.ts"),
+    join(resolve("/repo"), "src", "list.ts"),
     join(resolve("/repo"), "src", "list.ts"),
     join(resolve("/repo"), "src", "list.ts"),
   ]);
@@ -445,6 +451,7 @@ test("the scout of a configuration orders the backlog by its source weights", as
       [3, "todo"],
       [3, "skipped-tests"],
       [4, "long-files"],
+      [4, "too-many-parameters"],
       [5, "undocumented-exports"],
     ],
   );
@@ -461,6 +468,26 @@ test("the long-files source of a configuration takes its limit from the limits",
   assert.deepEqual(await scan(301), []);
   assert.deepEqual(await scan(120), [
     "src/list.ts has 301 lines, more than the 120 a source file may have.",
+  ]);
+});
+
+test("the too-many-parameters source of a configuration takes its threshold from the limits", async () => {
+  const { setup } = fakeTarget();
+  const scan = async (maxFunctionParameters: number) => {
+    const config = { ...CONFIG, limits: { ...CONFIG.limits, maxFunctionParameters } };
+    const [source] = createSources({
+      ...setup,
+      config: { ...config, sources: ["too-many-parameters"] },
+    });
+    return (await source?.collect())?.map((found) => found.detail.split("\n").slice(0, 2));
+  };
+
+  assert.deepEqual(await scan(5), []);
+  assert.deepEqual(await scan(3), [
+    [
+      "src/list.ts declares 1 function with more parameters than the threshold of 3:",
+      "- list (src/list.ts:1): 5 parameters",
+    ],
   ]);
 });
 

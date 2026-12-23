@@ -109,8 +109,8 @@ test("a findings cap that is not a positive whole number of characters is reject
   }
 });
 
-test("the undocumented exports are a source, the last one, on unless the sources say otherwise", () => {
-  const name = "undocumented-exports";
+test("the functions with too many parameters are a source, the last one, on unless the sources say otherwise", () => {
+  const name = "too-many-parameters";
 
   assert.deepEqual(SOURCE_NAMES, [
     "sonar",
@@ -121,8 +121,42 @@ test("the undocumented exports are a source, the last one, on unless the sources
     "skipped-tests",
     "dependencies",
     "long-files",
+    "undocumented-exports",
     name,
   ]);
+  assert.ok(parseConfig(minimal).sources.includes(name));
+  assert.deepEqual(parseConfig({ ...minimal, sources: [name] }).sources, [name]);
+  assert.deepEqual(parseConfig({ ...minimal, sources: [name, "long-files", "todo"] }).sources, [
+    "todo",
+    "long-files",
+    name,
+  ]);
+  assert.equal(parseConfig({ ...minimal, sources: ["todo"] }).sources.includes(name), false);
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights: { [name]: 2 } }), []);
+});
+
+test("a function may have 4 parameters unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.maxFunctionParameters, 4);
+  assert.equal(parseConfig(minimal).limits.maxFunctionParameters, 4);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.maxFunctionParameters, 4);
+  const custom = parseConfig({ ...minimal, limits: { maxFunctionParameters: 6 } });
+  assert.equal(custom.limits.maxFunctionParameters, 6);
+  assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, maxFunctionParameters: 6 });
+});
+
+test("a parameter threshold that is not a positive whole number is rejected", () => {
+  for (const maxFunctionParameters of [0, -4, 1.5, "4", "few", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { maxFunctionParameters } }),
+      ["limits.maxFunctionParameters must be a positive integer"],
+      JSON.stringify(maxFunctionParameters),
+    );
+  }
+});
+
+test("the undocumented exports are a source, on unless the sources say otherwise", () => {
+  const name = "undocumented-exports";
+
   assert.ok(parseConfig(minimal).sources.includes(name));
   assert.deepEqual(parseConfig({ ...minimal, sources: [name] }).sources, [name]);
   assert.deepEqual(parseConfig({ ...minimal, sources: [name, "long-files", "todo"] }).sources, [
@@ -237,7 +271,7 @@ test("reports every problem at once", () => {
     "limits.reviseRounds must be a positive integer",
     "limits.gatePollSeconds must be a positive integer",
     "limits.maxSupersteps must be a positive integer",
-    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies, long-files, undocumented-exports',
+    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies, long-files, undocumented-exports, too-many-parameters',
   ]);
 });
 

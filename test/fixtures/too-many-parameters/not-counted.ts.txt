@@ -1,0 +1,66 @@
+// Nothing in this file is counted, whatever its number of parameters.
+
+export class Point {
+  sum: number;
+
+  constructor(a: number, b: number, c: number, d: number, e: number) {
+    this.sum = a + b + c + d + e;
+  }
+
+  // A property that holds a function is no method declaration.
+  scale = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e;
+
+  // An overload signature has no body.
+  move(a: number, b: number, c: number, d: number, e: number): void;
+  move(...all: number[]): void;
+  move(...all: number[]): void {
+    this.sum = all.length;
+  }
+
+  set total(value: number) {
+    this.sum = value;
+  }
+}
+
+export abstract class Base {
+  abstract draw(a: number, b: number, c: number, d: number, e: number): void;
+}
+
+export function pick(a: number, b: number, c: number, d: number, e: number): number;
+export function pick(...all: number[]): number {
+  return all.length;
+}
+
+export declare function ambient(a: number, b: number, c: number, d: number, e: number): void;
+
+export interface Handler {
+  handle(a: number, b: number, c: number, d: number, e: number): void;
+  (a: number, b: number, c: number, d: number, e: number): void;
+  new (a: number, b: number, c: number, d: number, e: number): Handler;
+  callback: (a: number, b: number, c: number, d: number, e: number) => void;
+}
+
+export type Reducer = (a: number, b: number, c: number, d: number, e: number) => number;
+
+// Inline callbacks: an argument, the property and the method of an object literal, a returned
+// function and a function that is called where it stands.
+[1, 2, 3].reduce((a, b, c, d, ...e) => a + b + c + d.length + e.length, 0);
+
+export const table = {
+  add: (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e,
+  join(a: string, b: string, c: string, d: string, e: string): string {
+    return a + b + c + d + e;
+  },
+};
+
+export function make(): Reducer {
+  return (a, b, c, d, e) => a + b + c + d + e;
+}
+
+export const called = (function (a: number, b: number, c: number, d: number, e: number) {
+  return a + b + c + d + e;
+})(1, 2, 3, 4, 5);
+
+// Variables that hold no function.
+export let later: Reducer;
+export const count = 5;
