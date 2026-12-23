@@ -11,6 +11,7 @@ import {
   type SubagentSessionRecord,
   SubagentSupervisor,
 } from "@future-agi/omega-core";
+import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 import { SECRET_ENV } from "./config.ts";
 import { itemSlug } from "./item.ts";
 import { isMissingFile, isRecord } from "./jsonl.ts";
@@ -23,6 +24,11 @@ export const TIRION_TIMEOUT_GRACE_MS = 60_000;
 
 export const DEFAULT_TIRION_RETRIES = 3;
 export const DEFAULT_TIRION_BACKOFF_MS = 30_000;
+/** The wait before a retry doubles for each later one, with no upper limit. */
+export const TIRION_BACKOFF: Omit<BackoffOptions, "base"> = {
+  factor: 2,
+  cap: Number.POSITIVE_INFINITY,
+};
 
 /** One piece of work for Tirion. */
 export interface TirionRunRequest {
@@ -238,6 +244,7 @@ export class TirionWorker implements Coder {
     const dir = this.evidencePath(request.item);
     mkdirSync(dir, { recursive: true });
     const retries = this.#options.retries ?? DEFAULT_TIRION_RETRIES;
+    const base = this.#options.backoffMs ?? DEFAULT_TIRION_BACKOFF_MS;
     let resume = request.resume;
     for (let number = 1; ; number += 1) {
       const stem = join(dir, `${request.label}-${number}`);
@@ -250,7 +257,8 @@ export class TirionWorker implements Coder {
       });
       if (result.exitCode !== TIRION_CONNECTION_LOST_EXIT || number > retries) return result;
       resume = result.sessionId ?? resume;
-      await this.#sleep((this.#options.backoffMs ?? DEFAULT_TIRION_BACKOFF_MS) * 2 ** (number - 1));
+      // The runs are counted from 1, the retries of the backoff from 0.
+      await this.#sleep(backoffDelay({ base, ...TIRION_BACKOFF }, number - 1));
     }
   }
 
