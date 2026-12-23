@@ -5,6 +5,7 @@ import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
 import { isRestart, type Restart, restartLine, restartTimeline } from "./restarts.ts";
 import type { RunEvent, RunLogEntry } from "./runlog.ts";
 import type { RunState } from "./runstate.ts";
+import { type StepStats, stepStats, stepTable } from "./step-durations.ts";
 import {
   formatUsage,
   NO_USAGE,
@@ -85,6 +86,11 @@ export interface ReportFacts {
   readonly failed: readonly LedgerEntry[];
   readonly needsHuman: readonly LedgerEntry[];
   readonly quality: { readonly start?: Quality; readonly end?: Quality };
+  /**
+   * The median and the p95 duration of each step of the shift that has a finished run, in the
+   * order the step names first appear in the log, without the time between a kill and the restart.
+   */
+  readonly stepDurations: readonly StepStats[];
   /** The first items waiting in the backlog, and how many wait in all. */
   readonly pending: readonly BacklogItem[];
   readonly pendingTotal: number;
@@ -233,6 +239,7 @@ export function collectFacts(input: ReportInput): ReportFacts {
     failed: ended("failed"),
     needsHuman: ended("needs-human"),
     quality: qualityTrend(input),
+    stepDurations: stepStats(entries),
     pending: input.pending.slice(0, PENDING_LISTED),
     pendingTotal: input.pending.length,
   };
@@ -393,6 +400,12 @@ function qualityTable(quality: ReportFacts["quality"]): string {
   ].join("\n");
 }
 
+/** How long the steps of the shift took, one row per step name; a line for a shift without one. */
+function stepDurationsSection(steps: readonly StepStats[]): string {
+  const table = stepTable(steps);
+  return section("Step durations", table === "" ? [] : [table], "No step finished.");
+}
+
 /** The sections of a report that are facts alone: what the Reporter agent is given to read. */
 export function renderFacts(facts: ReportFacts): string {
   const merged = facts.merged.map((entry) => mergedItem(entry, facts));
@@ -405,6 +418,7 @@ export function renderFacts(facts: ReportFacts): string {
     section("Needs a human", unfinished(facts.needsHuman), "Nothing was left for a human."),
     section("Failed", unfinished(facts.failed), "Nothing failed."),
     qualityTable(facts.quality),
+    stepDurationsSection(facts.stepDurations),
   ].join("\n\n");
 }
 

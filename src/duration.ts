@@ -6,7 +6,7 @@ const MINUTE_S = 60;
 const HOUR_S = 3600;
 
 /** A run log entry with its time on the active clock, in milliseconds. */
-interface Tick {
+export interface Tick {
   readonly entry: RunLogEntry;
   readonly at: number;
 }
@@ -17,7 +17,7 @@ interface Tick {
  * A long gap between any other two lines is counted, and a line whose timestamp cannot be read is
  * left out.
  */
-function activeClock(entries: readonly RunLogEntry[]): Tick[] {
+export function activeClock(entries: readonly RunLogEntry[]): Tick[] {
   const ticks: Tick[] = [];
   let down = 0;
   let last: number | undefined;
