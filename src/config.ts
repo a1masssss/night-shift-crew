@@ -136,9 +136,6 @@ export const DEFAULT_LIMITS: LimitsConfig = {
 
 export const DEFAULT_END_TIME = "07:00";
 
-/** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
-export const EXIT_CONFIG = 78;
-
 /** A configuration that cannot be used; `problems` lists everything wrong with it. */
 export class ConfigError extends Error {
   readonly problems: readonly string[];

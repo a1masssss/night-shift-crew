@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import { verifyRunLog } from "./runlog-schema.ts";
-
-export const VERIFY_LOG_OK = 0;
-export const VERIFY_LOG_FAILED = 1;
 
 /** How many bad lines `verify-log` names; the ones after them are only counted. */
 export const BAD_LINES_REPORTED = 10;
@@ -35,25 +33,25 @@ function readLog(file: string, err: (line: string) => void): string | undefined 
 /**
  * Checks every line of a run log against the schema, changing nothing, and returns the exit code.
  * A log without a bad line is one line of output. Otherwise the first bad lines are printed as
- * `line <n>: <reason>`, then how many there are in all: `VERIFY_LOG_FAILED`, as for a file that
- * is not named or cannot be read.
+ * `line <n>: <reason>`, then how many there are in all: `FAILURE`, as for a file that cannot be
+ * read. A file that is not named is the usage on standard error and `USAGE`.
  */
-export function runVerifyLog(options: VerifyLogOptions): number {
+export function runVerifyLog(options: VerifyLogOptions): ExitCode {
   const { file, out, err } = options;
   if (file === undefined) {
     err(VERIFY_LOG_USAGE);
-    return VERIFY_LOG_FAILED;
+    return EXIT_CODES.USAGE;
   }
   const text = readLog(file, err);
-  if (text === undefined) return VERIFY_LOG_FAILED;
+  if (text === undefined) return EXIT_CODES.FAILURE;
   const { lines, bad } = verifyRunLog(text);
   if (bad.length === 0) {
     out(`${file}: ${counted(lines, "line")} checked, all valid.`);
-    return VERIFY_LOG_OK;
+    return EXIT_CODES.OK;
   }
   for (const { lineNumber, reason } of bad.slice(0, BAD_LINES_REPORTED)) {
     out(`line ${lineNumber}: ${reason}`);
   }
   out(`${file}: ${counted(bad.length, "bad line")} among ${counted(lines, "line")} checked.`);
-  return VERIFY_LOG_FAILED;
+  return EXIT_CODES.FAILURE;
 }

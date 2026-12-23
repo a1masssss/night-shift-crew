@@ -4,8 +4,6 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { type NightshiftConfig, parseConfig } from "../src/config.ts";
 import {
-  DOCTOR_FAILED,
-  DOCTOR_OK,
   DOCTOR_TIMEOUT_MS,
   type DoctorDeps,
   isAtLeast,
@@ -14,6 +12,7 @@ import {
   runDoctor,
   timeLimited,
 } from "../src/doctor.ts";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 import type { CommandResult, RunCommand } from "../src/worktree.ts";
 import { type FakeReply, fakeFetch, tempDir } from "./helpers.ts";
 
@@ -102,7 +101,7 @@ test("a machine that is ready gets nine lines of ok and exit code 0, with reads 
   const report = await runDoctor(deps);
 
   assert.deepEqual(report.lines, ALL_OK);
-  assert.equal(report.exitCode, DOCTOR_OK);
+  assert.equal(report.exitCode, EXIT_CODES.OK);
   assert.deepEqual(
     report.checks.map((check) => check.ok),
     ALL_OK.map(() => true),
@@ -149,7 +148,7 @@ test("Node.js 22.18.0 and anything later passes, anything earlier does not", asy
   const report = await runDoctor(machine({ deps: { nodeVersion: "22.17.1" } }).deps);
 
   assert.equal(report.lines[0], "Node.js version: found 22.17.1, requires 22.18.0 or newer");
-  assert.equal(report.exitCode, DOCTOR_FAILED);
+  assert.equal(report.exitCode, EXIT_CODES.FAILURE);
   // The checks after the one that failed still ran.
   assert.deepEqual(report.lines.slice(1), ALL_OK.slice(1));
 });
@@ -159,7 +158,7 @@ test("a program that is not on the PATH is named, and nothing is run to find out
   const found = await runDoctor(onlyGit.deps);
   assert.equal(found.lines[1], "git on PATH: ok");
   assert.equal(found.lines[2], "tirion on PATH: not found");
-  assert.equal(found.exitCode, DOCTOR_FAILED);
+  assert.equal(found.exitCode, EXIT_CODES.FAILURE);
   assert.equal(found.lines[8], "clean checkout: ok");
 
   const bare = machine({ deps: { env: TOKENS } });
@@ -186,7 +185,7 @@ test("each missing credential has its own line, and its service is not asked", a
     "SonarQube project read: token not set",
   ]);
   assert.equal(report.lines.length, 9);
-  assert.equal(report.exitCode, DOCTOR_FAILED);
+  assert.equal(report.exitCode, EXIT_CODES.FAILURE);
   assert.deepEqual(requests, []);
 
   const one = await runDoctor(machine({ deps: { env: { ...TOKENS, SONARQUBE_TOKEN: "" } } }).deps);
@@ -214,7 +213,7 @@ test("an answer other than 200 is reported by its status", async () => {
 
   assert.equal(lineOf(report.lines, "GitHub repository read"), "GitHub repository read: HTTP 401");
   assert.equal(lineOf(report.lines, "SonarQube project read"), "SonarQube project read: HTTP 404");
-  assert.equal(report.exitCode, DOCTOR_FAILED);
+  assert.equal(report.exitCode, EXIT_CODES.FAILURE);
   // Asked once each: a doctor does not retry.
   assert.equal(requests.length, 2);
 
@@ -235,7 +234,7 @@ test("a request that throws gets a fixed reason, and no line holds any part of a
 
   assert.equal(report.lines[6], "GitHub repository read: timeout");
   assert.equal(report.lines[7], "SonarQube project read: network error");
-  assert.equal(report.exitCode, DOCTOR_FAILED);
+  assert.equal(report.exitCode, EXIT_CODES.FAILURE);
   const text = JSON.stringify(report);
   for (const fragment of ["credential", "-a1", "-b2", "-c3", "Bearer", "ECONNREFUSED"]) {
     assert.equal(text.includes(fragment), false, fragment);
@@ -257,7 +256,7 @@ test("a checkout that is dirty, not a repository or not there each has its own r
   for (const [reason, scenario] of Object.entries(reasons)) {
     const report = await runDoctor(machine(scenario).deps);
     assert.equal(report.lines[8], `clean checkout: ${reason}`);
-    assert.equal(report.exitCode, DOCTOR_FAILED);
+    assert.equal(report.exitCode, EXIT_CODES.FAILURE);
     assert.deepEqual(report.lines.slice(0, 8), ALL_OK.slice(0, 8));
   }
 
@@ -282,7 +281,7 @@ test("without a usable configuration the checks that need it fail and ask nothin
     "SonarQube project read: configuration not usable",
     "clean checkout: configuration not usable",
   ]);
-  assert.equal(report.exitCode, DOCTOR_FAILED);
+  assert.equal(report.exitCode, EXIT_CODES.FAILURE);
   assert.deepEqual(requests, []);
   assert.deepEqual(commands, []);
 });

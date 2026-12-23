@@ -1,12 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import { parseJsonLines } from "./jsonl.ts";
 import { isRunLogEntry } from "./runlog.ts";
 import { buildTimeline } from "./timeline.ts";
 import { renderTimelineHtml } from "./timeline-html.ts";
-
-export const TIMELINE_OK = 0;
-export const TIMELINE_FAILED = 1;
 
 /** The flag that names the HTML file. It has no default. */
 export const OUT_FLAG = "--out";
@@ -64,26 +62,27 @@ function writePage(file: string, html: string, err: (line: string) => void): boo
 /**
  * Writes a run log as one HTML timeline page and returns the exit code. The log is read the way
  * the crew reads it: a line that is not JSON, such as one cut short by a kill, is left out.
- * Arguments that do not name one log and one page, a page that is the log itself, and a file that
- * cannot be read or written are one line on standard error and `TIMELINE_FAILED`.
+ * Arguments that do not name one log and one page are the usage on standard error and `USAGE`. A
+ * page that is the log itself, and a file that cannot be read or written, are one line on standard
+ * error and `FAILURE`.
  */
-export function runTimeline(options: TimelineOptions): number {
+export function runTimeline(options: TimelineOptions): ExitCode {
   const { cwd, out, err } = options;
   const paths = parseTimelineArgs(options.args);
   if (!paths) {
     err(TIMELINE_USAGE);
-    return TIMELINE_FAILED;
+    return EXIT_CODES.USAGE;
   }
   const log = resolve(cwd, paths.log);
   const page = resolve(cwd, paths.page);
   if (page === log) {
     err(`The timeline cannot be written over the run log ${log}.`);
-    return TIMELINE_FAILED;
+    return EXIT_CODES.FAILURE;
   }
   const text = readLog(log, err);
-  if (text === undefined) return TIMELINE_FAILED;
+  if (text === undefined) return EXIT_CODES.FAILURE;
   const entries = parseJsonLines(text).filter(isRunLogEntry);
-  if (!writePage(page, renderTimelineHtml(buildTimeline(entries)), err)) return TIMELINE_FAILED;
+  if (!writePage(page, renderTimelineHtml(buildTimeline(entries)), err)) return EXIT_CODES.FAILURE;
   out(`Wrote ${page}`);
-  return TIMELINE_OK;
+  return EXIT_CODES.OK;
 }

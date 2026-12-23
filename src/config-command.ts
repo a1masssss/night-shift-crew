@@ -1,10 +1,7 @@
-import { ConfigError, checkConfig, EXIT_CONFIG, SECRET_ENV } from "./config.ts";
+import { ConfigError, checkConfig, SECRET_ENV } from "./config.ts";
 import { type EnvSource, NOTIFY_WEBHOOK_ENV } from "./env.ts";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import { isRecord } from "./jsonl.ts";
-
-export const CONFIG_OK = 0;
-/** The exit code of an invalid configuration: `EXIT_CONFIG`, 78. */
-export const CONFIG_INVALID = EXIT_CONFIG;
 
 /** Where a setting got its value: the configuration file, or the default of a setting left out. */
 export type SettingSource = "file" | "default";
@@ -141,11 +138,11 @@ function reportOf({ read, env }: ConfigCommandOptions): ConfigReport {
 
 /**
  * `config`: prints the configuration in effect, changing nothing, and returns the exit code. A
- * valid one is every setting and every credential on standard output, and `CONFIG_OK`. An invalid
- * one is every problem on standard error, the credentials alone on standard output, and
- * `CONFIG_INVALID`. With `json`, one JSON object on standard output is all there is in both cases.
+ * valid one is every setting and every credential on standard output, and `OK`. An invalid one is
+ * every problem on standard error, the credentials alone on standard output, and `CONFIG`. With
+ * `json`, one JSON object on standard output is all there is in both cases.
  */
-export function runConfigCommand(options: ConfigCommandOptions): number {
+export function runConfigCommand(options: ConfigCommandOptions): ExitCode {
   const report = reportOf(options);
   if (options.json) {
     options.out(formatConfigJson(report));
@@ -153,5 +150,5 @@ export function runConfigCommand(options: ConfigCommandOptions): number {
     for (const problem of report.problems) options.err(problem);
     for (const line of formatConfig(report)) options.out(line);
   }
-  return report.valid ? CONFIG_OK : CONFIG_INVALID;
+  return report.valid ? EXIT_CODES.OK : EXIT_CODES.CONFIG;
 }

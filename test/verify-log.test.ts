@@ -2,13 +2,8 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import {
-  BAD_LINES_REPORTED,
-  runVerifyLog,
-  VERIFY_LOG_FAILED,
-  VERIFY_LOG_OK,
-  VERIFY_LOG_USAGE,
-} from "../src/verify-log.ts";
+import { EXIT_CODES } from "../src/exit-codes.ts";
+import { BAD_LINES_REPORTED, runVerifyLog, VERIFY_LOG_USAGE } from "../src/verify-log.ts";
 import { tempDir } from "./helpers.ts";
 
 const STARTED =
@@ -40,7 +35,7 @@ test("a log of valid lines is one line of output and exit code 0", (t) => {
   const single = logOf(t, [STARTED]);
 
   assert.deepEqual(verify(file), {
-    exitCode: VERIFY_LOG_OK,
+    exitCode: EXIT_CODES.OK,
     out: [`${file}: 2 lines checked, all valid.`],
     err: [],
   });
@@ -51,7 +46,7 @@ test("a bad line is named by its number and its reason, and the exit code is 1",
   const file = logOf(t, [STARTED, "not json", BEAT]);
 
   assert.deepEqual(verify(file), {
-    exitCode: VERIFY_LOG_FAILED,
+    exitCode: EXIT_CODES.FAILURE,
     out: ["line 2: not valid JSON", `${file}: 1 bad line among 3 lines checked.`],
     err: [],
   });
@@ -64,7 +59,7 @@ test("only the first ten bad lines are named, and all of them are counted", (t) 
 
   const { exitCode, out, err } = verify(file);
 
-  assert.equal(exitCode, VERIFY_LOG_FAILED);
+  assert.equal(exitCode, EXIT_CODES.FAILURE);
   assert.equal(BAD_LINES_REPORTED, 10);
   assert.deepEqual(
     out.slice(0, -1),
@@ -74,9 +69,9 @@ test("only the first ten bad lines are named, and all of them are counted", (t) 
   assert.deepEqual(err, []);
 });
 
-test("without a file the usage is one line on standard error, and the exit code is 1", () => {
+test("without a file the usage is one line on standard error, and the exit code is the one of usage", () => {
   assert.deepEqual(verify(undefined), {
-    exitCode: VERIFY_LOG_FAILED,
+    exitCode: EXIT_CODES.USAGE,
     out: [],
     err: [VERIFY_LOG_USAGE],
   });
@@ -92,7 +87,7 @@ test("a file that cannot be read is one line on standard error, and the exit cod
   ] as const) {
     const { exitCode, out, err } = verify(file);
 
-    assert.equal(exitCode, VERIFY_LOG_FAILED);
+    assert.equal(exitCode, EXIT_CODES.FAILURE);
     assert.deepEqual(out, []);
     assert.equal(err.length, 1);
     assert.ok(err[0]?.startsWith(`Cannot read the run log ${file}: ${code}`), err[0]);

@@ -1,8 +1,6 @@
 import type { MemoryRecord } from "@future-agi/omega-memory";
 import { DRY_RUN_FLAG, JSON_FLAG } from "./cli-flags.ts";
-
-export const MEMORY_OK = 0;
-export const MEMORY_FAILED = 1;
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 
 /** The flag of `memory list` that keeps the lessons carrying one tag. */
 export const TAG_FLAG = "--tag";
@@ -61,7 +59,7 @@ interface Flags {
 
 /** A subcommand and the flags that may follow its name. */
 interface Subcommand {
-  readonly run: (options: MemoryCommandOptions, flags: Flags) => Promise<number>;
+  readonly run: (options: MemoryCommandOptions, flags: Flags) => Promise<ExitCode>;
   /** The flags that stand alone. */
   readonly switches: readonly string[];
   /** The flags a value follows. */
@@ -115,13 +113,13 @@ export function formatLesson(row: LessonRow): string {
 }
 
 /** `memory list`: the lessons, oldest first, as lines or as one JSON array. It only reads. */
-async function list(options: MemoryCommandOptions, flags: Flags): Promise<number> {
+async function list(options: MemoryCommandOptions, flags: Flags): Promise<ExitCode> {
   const tag = flags.values.get(TAG_FLAG);
   const kept = await options.memory.lessons();
   const rows = kept.filter((lesson) => tag === undefined || lesson.tags.includes(tag)).map(rowOf);
   if (flags.switches.has(JSON_FLAG)) options.out(JSON.stringify(rows));
   else for (const row of rows) options.out(formatLesson(row));
-  return MEMORY_OK;
+  return EXIT_CODES.OK;
 }
 
 /** The days `--older-than` states, or undefined when it is not a whole number above zero. */
@@ -153,7 +151,7 @@ function pruneSummary(count: number, days: number, dryRun: boolean): string {
  * how many. With `--dry-run` it prints the same lessons as ones it would remove and removes none.
  * A lesson the memory did not remove, such as one already gone, is not printed or counted.
  */
-async function prune(options: MemoryCommandOptions, flags: Flags): Promise<number> {
+async function prune(options: MemoryCommandOptions, flags: Flags): Promise<ExitCode> {
   const days = daysOf(flags.values.get(OLDER_THAN_FLAG));
   if (days === undefined) return usageError(options);
   const dryRun = flags.switches.has(DRY_RUN_FLAG);
@@ -166,12 +164,12 @@ async function prune(options: MemoryCommandOptions, flags: Flags): Promise<numbe
     options.out(`${verb}  ${row.id}  ${dayOf(row.date)}  ${row.firstLine}`);
   }
   options.out(pruneSummary(count, days, dryRun));
-  return MEMORY_OK;
+  return EXIT_CODES.OK;
 }
 
-function usageError(options: MemoryCommandOptions): number {
+function usageError(options: MemoryCommandOptions): ExitCode {
   options.err(MEMORY_USAGE);
-  return MEMORY_FAILED;
+  return EXIT_CODES.USAGE;
 }
 
 const SUBCOMMANDS = new Map<string, Subcommand>([
@@ -182,10 +180,10 @@ const SUBCOMMANDS = new Map<string, Subcommand>([
 /**
  * `memory list` and `memory prune`: lists the lessons the crew keeps, or removes the old ones,
  * and returns the exit code. An unknown or missing subcommand, a flag that is not one of the
- * subcommand's and a bad `--older-than` are the usage on standard error and `MEMORY_FAILED`, with
- * nothing removed.
+ * subcommand's and a bad `--older-than` are the usage on standard error and `USAGE`, with nothing
+ * removed.
  */
-export async function runMemoryCommand(options: MemoryCommandOptions): Promise<number> {
+export async function runMemoryCommand(options: MemoryCommandOptions): Promise<ExitCode> {
   const [name = "", ...rest] = options.args;
   const chosen = SUBCOMMANDS.get(name);
   const flags = chosen && parseFlags(rest, chosen);

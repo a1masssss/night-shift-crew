@@ -99,11 +99,11 @@ NIGHTSHIFT_CONFIG=configs/widgets.json npm run nightshift -- start
 
 `history` reads every `runs/*.jsonl` and prints one line per run, in the order of the file names: the run id, the times of its first and last log line, the hours between them, the restarts, and the items merged, failed and left for a human. `history --json` prints the same as one JSON array. A last line cut short by a kill is left out; any other line that is not JSON is an error that names the file and the line, and the command exits with 1.
 
-`verify-log <file>` checks every line of a run log against the schema in `src/runlog-schema.ts`: the event is a known one, its required fields are there, and they and the fields of its `detail` have the right types. It prints the first 10 bad lines as `line <n>: <reason>`, then how many there are in all, and exits with 1; it also exits with 1 when the file is not named or cannot be read. Fields the schema does not name are allowed. It only reads and needs no credential.
+`verify-log <file>` checks every line of a run log against the schema in `src/runlog-schema.ts`: the event is a known one, its required fields are there, and they and the fields of its `detail` have the right types. It prints the first 10 bad lines as `line <n>: <reason>`, then how many there are in all, and exits with 1; it also exits with 1 when the file cannot be read, and with 2, printing the usage, when the file is not named. Fields the schema does not name are allowed. It only reads and needs no credential.
 
-`timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it exits with 1, writing nothing, when the log or `--out` is not named or the log cannot be read.
+`timeline <run-log> --out <file.html>` writes a run log as one self-contained HTML page: inline CSS, no script, and nothing loaded from the network. Each item of the log is a row, in the order the items first appear, with one coloured segment for every run of its `plan`, `code`, `verify`, `gate` and `merge` steps, placed on a time axis all rows share; a revise round adds its segments to the same row. A step that was started and never finished is drawn dashed: it ends at the last log line before the restart that cut it, or at the last line of the log. Every `run.resumed` is a red line across the rows. Times are in UTC, and the same log always gives the same page. It reads the log alone, needs no credential, and overwrites the file `--out` names; it writes nothing and exits with 2, printing the usage, when the log or `--out` is not named, and with 1 when the log cannot be read.
 
-`memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 1, printing the usage, when the subcommand or a flag is wrong.
+`memory list` prints the lessons under `.nightshift/memory/`, oldest first, one line each: the id, the day the lesson was written, its tags and the first line of its text. `--tag <t>` keeps the lessons with exactly that tag, and `--json` prints one JSON array with the keys `id`, `date`, `tags` and `firstLine`. `memory prune --older-than <days>` removes the lessons written more than that many days ago and prints each one and the count; a lesson exactly that old, or one whose date cannot be read, is kept. `--dry-run` prints the same lessons and removes nothing. Both need no credential and exit with 2, printing the usage, when the subcommand or a flag is wrong.
 
 ### Status for other tools
 
@@ -137,7 +137,7 @@ npm run nightshift -- dashboard --port 8080
 # Dashboard: http://127.0.0.1:8080/ (read-only; Ctrl+C stops it)
 ```
 
-- **`--port` is required**, a whole number from 1 to 65535; there is no default. Without it, or with anything else after the command, the usage is printed, no server starts and the exit code is 1. A port that is taken is an error with exit code 1 too.
+- **`--port` is required**, a whole number from 1 to 65535; there is no default. Without it, or with anything else after the command, the usage is printed, no server starts and the exit code is 2. A port that is taken is an error with exit code 1.
 - **Localhost only.** The server listens on `127.0.0.1` and there is no flag to change that. To look from another machine, forward the port: `ssh -L 8080:127.0.0.1:8080 <host>`.
 - **Read-only.** It reads `.nightshift/run.json`, the run log under `runs/` and `.nightshift/ledger.jsonl` afresh at every request and never writes: no state, no lock, no log line. It needs no credential, no configuration and no running supervisor, and can run beside one. It is plain `node:http`, with no dependency.
 
@@ -259,6 +259,23 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
 - **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard` and `timeline` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+
+### Exit codes
+
+Every command ends with one of these codes. They are defined once, in `src/exit-codes.ts`.
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 0 | `OK` | The command did what it was asked. For `start` that includes a shift that reached its end time and one that was asked to stop by SIGTERM or SIGINT and finished its step in flight. |
+| 1 | `FAILURE` | The command ran and failed: a scout source that failed, a `doctor` check that failed, a run log that is corrupt or cannot be read, a port that is taken, or any error without a code of its own. |
+| 2 | `USAGE` | An unknown command, or arguments that are missing or wrong. The usage is printed on standard error and nothing is done. |
+| 78 | `CONFIG` | The configuration file is missing or invalid, or a credential the command needs is missing or cannot be used. A restart cannot fix that. |
+| 75 | `LOCK_HELD` | `start` alone: another supervisor holds the lock of the checkout, or the lock file cannot be read. Nothing was touched. |
+| 130 | `INTERRUPTED` | A second SIGINT or SIGTERM ended `start` or `dashboard` at once, before the first had been carried out. |
+
+- **`doctor` reports, so it exits with 0 or 1 only.** A missing credential or an unusable configuration is a failed check there, with code 1, not 78.
+- **The systemd unit reads them.** It starts the supervisor again after every code but 0 and 78, so a `start` that found the lock held (75) is tried again and one without its configuration is not.
+- **The first stop signal is not an error.** The command ends as it should and exits with the code it would have had, 0 for a shift that stopped; only a second signal cuts it short with 130.
 
 ## What a night leaves behind
 
@@ -396,6 +413,7 @@ src/
   github.ts            GitHub REST client
   crew.ts              the crew wired on the real services
   config.ts
+  exit-codes.ts        every exit code of the commands, and the code of an error
   cli.ts
 test/                  mirrors src/
 deploy/                systemd service and timer

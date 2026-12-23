@@ -3,11 +3,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { EXIT_CODES } from "../src/exit-codes.ts";
 import {
   CorruptLogError,
   formatRun,
-  HISTORY_FAILED,
-  HISTORY_OK,
   listRunLogs,
   NO_RUNS,
   parseRunLog,
@@ -88,7 +87,7 @@ function oneLog(t: TestContext, text: string): string {
 test("a complete run is one line: id, start, end, hours alive, restarts and the three counts", () => {
   const { exitCode, out, err } = history(LOGS);
 
-  assert.equal(exitCode, HISTORY_OK);
+  assert.equal(exitCode, EXIT_CODES.OK);
   assert.equal(
     out[0],
     "night-20261220T220000Z  started 2026-12-20T22:00:00.000Z  ended 2026-12-21T07:15:00.000Z" +
@@ -100,7 +99,7 @@ test("a complete run is one line: id, start, end, hours alive, restarts and the 
 test("a run whose last line was cut short is summed up from its complete lines", () => {
   const { exitCode, out, err } = history(LOGS);
 
-  assert.equal(exitCode, HISTORY_OK);
+  assert.equal(exitCode, EXIT_CODES.OK);
   // The item whose `item.finished` was cut short is not counted, and no restart is 0 restarts.
   assert.equal(
     out[1],
@@ -145,7 +144,7 @@ test("the runs come in the order of their file names, and only .jsonl files are 
 test("--json prints one array with the eight keys of each run and nothing else", () => {
   const { exitCode, out, err } = history(LOGS, true);
 
-  assert.equal(exitCode, HISTORY_OK);
+  assert.equal(exitCode, EXIT_CODES.OK);
   assert.equal(out.length, 1);
   assert.deepEqual(err, []);
   const runs: unknown[] = JSON.parse(String(out[0]));
@@ -168,7 +167,7 @@ test("a line in the middle that is not JSON is an error naming the file and the 
   for (const json of [false, true]) {
     const { exitCode, out, err } = history(CORRUPT, json);
 
-    assert.equal(exitCode, HISTORY_FAILED);
+    assert.equal(exitCode, EXIT_CODES.FAILURE);
     assert.deepEqual(err, ["Run log night-20261219T220000Z.jsonl is corrupt: line 3 is not JSON."]);
     assert.deepEqual(out, []);
   }
@@ -179,8 +178,8 @@ test("a missing or empty directory has no runs", (t) => {
   const empty = tempDir(t);
 
   for (const dir of [empty, join(empty, "missing")]) {
-    assert.deepEqual(history(dir), { exitCode: HISTORY_OK, out: [NO_RUNS], err: [] });
-    assert.deepEqual(history(dir, true), { exitCode: HISTORY_OK, out: ["[]"], err: [] });
+    assert.deepEqual(history(dir), { exitCode: EXIT_CODES.OK, out: [NO_RUNS], err: [] });
+    assert.deepEqual(history(dir, true), { exitCode: EXIT_CODES.OK, out: ["[]"], err: [] });
   }
 });
 

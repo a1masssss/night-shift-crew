@@ -1,12 +1,10 @@
 import { createServer } from "node:http";
+import { EXIT_CODES, type ExitCode } from "./exit-codes.ts";
 import type { LedgerEntry, LedgerOutcome } from "./ledger.ts";
 import type { RunLogEntry } from "./runlog.ts";
 import type { RunState } from "./runstate.ts";
 import { countOutcomes } from "./status.ts";
 import { Activity } from "./supervisor.ts";
-
-export const DASHBOARD_OK = 0;
-export const DASHBOARD_FAILED = 1;
 
 /** The only address the dashboard listens on: this machine, never the network. */
 export const DASHBOARD_HOST = "127.0.0.1";
@@ -369,18 +367,18 @@ function closed(server: DashboardServer): Promise<void> {
 /**
  * `dashboard --port <n>`: serves the page and the status on `127.0.0.1` until asked to stop, and
  * returns the exit code. It prints the URL once. Without a port from 1 to 65535 it prints the
- * usage and makes no server: `DASHBOARD_FAILED`.
+ * usage and makes no server: `USAGE`.
  */
-export async function runDashboard(options: DashboardOptions): Promise<number> {
+export async function runDashboard(options: DashboardOptions): Promise<ExitCode> {
   const port = parsePort(options.args);
   if (port === undefined) {
     options.err(DASHBOARD_USAGE);
-    return DASHBOARD_FAILED;
+    return EXIT_CODES.USAGE;
   }
   const server = options.createServer(requestListener(options.source));
   await listening(server, port);
   options.out(`Dashboard: http://${DASHBOARD_HOST}:${port}/ (read-only; Ctrl+C stops it)`);
   await aborted(options.stop);
   await closed(server);
-  return DASHBOARD_OK;
+  return EXIT_CODES.OK;
 }
