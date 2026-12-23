@@ -33,6 +33,7 @@ import { skippedTestsSource } from "./skipped-tests.ts";
 import { sonarSource } from "./sonar.ts";
 import type { WorkSource } from "./source.ts";
 import { todoSource } from "./todo.ts";
+import { tooManyParametersSource } from "./too-many-parameters.ts";
 import { undocumentedExportsSource } from "./undocumented-exports.ts";
 
 export const SCOUT_WORKFLOW_ID = "nightshift-scout";
@@ -278,6 +279,12 @@ const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
   "undocumented-exports": (setup) =>
     undocumentedExportsSource({
       repoPath: setup.config.target.path,
+      ...(setup.files ? { files: setup.files } : {}),
+    }),
+  "too-many-parameters": (setup) =>
+    tooManyParametersSource({
+      repoPath: setup.config.target.path,
+      maxParameters: setup.config.limits.maxFunctionParameters,
       ...(setup.files ? { files: setup.files } : {}),
     }),
 };

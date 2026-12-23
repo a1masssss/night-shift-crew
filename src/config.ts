@@ -21,6 +21,7 @@ export const SOURCE_NAMES = [
   "dependencies",
   "long-files",
   "undocumented-exports",
+  "too-many-parameters",
 ] as const;
 
 export type SourceName = (typeof SOURCE_NAMES)[number];
@@ -72,6 +73,11 @@ export interface LimitsConfig {
   readonly findingsMaxChars: number;
   /** Lines a file under `src/` may have; the long-files source asks to split a longer one. */
   readonly longFileLines: number;
+  /**
+   * Parameters a function or a method under `src/` may be declared with; the too-many-parameters
+   * source asks to group those of one with more into an options object.
+   */
+  readonly maxFunctionParameters: number;
 }
 
 /** The non-secret settings in `nightshift.config.json`. */
@@ -102,6 +108,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   idleSleepSeconds: 300,
   findingsMaxChars: 12000,
   longFileLines: 300,
+  maxFunctionParameters: 4,
 };
 
 export const DEFAULT_END_TIME = "07:00";

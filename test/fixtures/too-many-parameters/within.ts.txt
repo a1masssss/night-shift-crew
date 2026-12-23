@@ -1,0 +1,28 @@
+/** Every function of this file has four parameters or fewer. */
+export function none(): number {
+  return 0;
+}
+
+export function four(a: number, b: number, c: number, d: number): number {
+  return a + b + c + d;
+}
+
+export function receiver(this: Window, a: number, b: number, c: number, d: number): number {
+  return a + b + c + d;
+}
+
+export function options({ a, b, c, d, e, f }: Record<string, number>, ...rest: number[]): number {
+  return a + b + c + d + e + f + rest.length;
+}
+
+export class Box {
+  put(a: number, b: number, c: number, d: number): number {
+    return a + b + c + d;
+  }
+}
+
+export const arrow = (a: number, b: number, c: number, d: number): number => a + b + c + d;
+
+export const expression = function (a: number, b: number, c: number): number {
+  return a + b + c;
+};

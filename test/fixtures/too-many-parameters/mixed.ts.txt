@@ -1,0 +1,67 @@
+import { helper } from "./helper.ts";
+
+/** Five parameters: one more than a function may have. */
+export function five(a: number, b: number, c: number, d: number, e: number): number {
+  return helper(a + b + c + d + e);
+}
+
+/** Exactly four: not over the threshold. */
+export function four(a: number, b: number, c: number, d: number): number {
+  return a + b + c + d;
+}
+
+// The `this` pseudo-parameter is not counted: four parameters.
+export function bound(this: Window, a: number, b: number, c: number, d: number): number {
+  return a + b + c + d;
+}
+
+// A destructured parameter and a rest parameter count as one each: five parameters.
+export function spread(a: number, { b, c }: { b: number; c: number }, d = 1, e?: number, ...rest: number[]): number {
+  return a + b + c + d + (e ?? 0) + rest.length;
+}
+
+export class Shape {
+  // A constructor is not counted.
+  constructor(a: number, b: number, c: number, d: number, e: number, f: number) {
+    helper(a + b + c + d + e + f);
+  }
+
+  resize(
+    width: number,
+    height: number,
+    depth: number,
+    unit: string,
+    animate: boolean,
+    done: () => void,
+  ): void {
+    helper(width + height + depth, unit, animate, done);
+  }
+
+  static of(this: void, a: number, b: number, c: number, d: number, e: number): Shape {
+    return new Shape(a, b, c, d, e, 0);
+  }
+
+  area(a: number, b: number): number {
+    return a * b;
+  }
+}
+
+export const arrow = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e;
+
+export const expression = async function named(a: number, b: number, c: number, d: number, e: number, f: number) {
+  return a + b + c + d + e + f;
+};
+
+export const small = (a: number, b: number): number => a + b;
+
+function outer(a: number): number {
+  // A nested function declaration is one like any other.
+  function inner(a1: number, b1: number, c1: number, d1: number, e1: number, f1: number, g1: number): number {
+    return a1 + b1 + c1 + d1 + e1 + f1 + g1;
+  }
+  return inner(a, a, a, a, a, a, a);
+}
+
+export default function (a: number, b: number, c: number, d: number, e: number): number {
+  return outer(a + b + c + d + e);
+}

@@ -1,0 +1,37 @@
+// How a function is named in an item, and which line it is listed with.
+
+export class Named {
+  @logged
+  decorated(a: number, b: number, c: number, d: number, e: number): void {}
+
+  static #hidden(a: number, b: number, c: number, d: number, e: number): void {}
+
+  ["computed"](a: number, b: number, c: number, d: number, e: number): void {}
+
+  "quoted name"(a: number, b: number, c: number, d: number, e: number): void {}
+
+  async *stream(a: number, b: number, c: number, d: number, e: number): AsyncGenerator<number> {}
+}
+
+export const Anonymous = class {
+  run(a: number, b: number, c: number, d: number, e: number): void {}
+};
+
+export const Inner = class Kept {
+  run(a: number, b: number, c: number, d: number, e: number): void {}
+};
+
+export default class {
+  run(a: number, b: number, c: number, d: number, e: number): void {}
+}
+
+/**
+ * A doc comment and a modifier above the name.
+ */
+export async function*
+  documented(a: number, b: number, c: number, d: number, e: number): AsyncGenerator<number> {}
+
+let first = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e,
+  second = function (a: number, b: number, c: number, d: number, e: number): void {};
+
+var legacy = function recursive(a: number, b: number, c: number, d: number, e: number): void {};

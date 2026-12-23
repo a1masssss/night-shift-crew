@@ -19,7 +19,8 @@
     "maxSupersteps": 128,
     "idleSleepSeconds": 300,
     "findingsMaxChars": 12000,
-    "longFileLines": 300
+    "longFileLines": 300,
+    "maxFunctionParameters": 4
   },
   "sources": [
     "sonar",
@@ -30,6 +31,7 @@
     "skipped-tests",
     "dependencies",
     "long-files",
-    "undocumented-exports"
+    "undocumented-exports",
+    "too-many-parameters"
   ]
 }
