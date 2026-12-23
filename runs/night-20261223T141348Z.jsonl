@@ -1,0 +1,38 @@
+{"ts":"2026-12-23T14:13:48.782Z","run":"night-20261223T141348Z","event":"run.started","role":"supervisor","detail":{"endAt":"2026-12-24T07:00:00.000Z"}}
+{"ts":"2026-12-23T14:13:49.184Z","run":"night-20261223T141348Z","event":"quality.measured","role":"reporter","detail":{"at":"start","issues":4}}
+{"ts":"2026-12-23T14:13:49.449Z","run":"night-20261223T141348Z","event":"item.started","item":"github-issue-74","role":"supervisor","detail":{"source":"github-issues","title":"Limit how many items one source may take per shift","resumed":true}}
+{"ts":"2026-12-23T14:13:49.472Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"planner","detail":{"step":"plan"}}
+{"ts":"2026-12-23T14:14:32.561Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"planner","detail":{"step":"plan","status":"succeeded","durationMs":43083,"brief":"# Brief: github-issue-74, limit how many items one source may take per shift\n\n## 1. Goal\n\nA config may carry an optional `sourceLimits` object (source name to maximum items per shift). Once a source has had that many items taken in the current shift, counted from the run log, it is skipped for the rest of the shift and `source.limit_reached` is logged once for it. With no `sourceLimits`, behaviour is exactly as today.\n\n## 2. Scope\n\nThe file names below come from earlier work on this repo; if the"}}
+{"ts":"2026-12-23T14:14:32.568Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"coder","detail":{"step":"code"}}
+{"ts":"2026-12-23T14:14:35.890Z","run":"night-20261223T141348Z","event":"tirion.started","item":"github-issue-74","role":"coder","detail":{"label":"round-0","attempt":1,"resumed":false}}
+{"ts":"2026-12-23T14:14:48.787Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":1}}
+{"ts":"2026-12-23T14:15:11.105Z","run":"night-20261223T141348Z","event":"run.resumed","role":"supervisor","detail":{"endAt":"2026-12-24T07:00:00.000Z"}}
+{"ts":"2026-12-23T14:15:11.106Z","run":"night-20261223T141348Z","event":"lock.recovered","role":"supervisor","detail":{"pid":325329,"startedAt":"2026-12-23T14:13:48.760Z"}}
+{"ts":"2026-12-23T14:15:11.347Z","run":"night-20261223T141348Z","event":"item.started","item":"github-issue-74","role":"supervisor","detail":{"source":"github-issues","title":"Limit how many items one source may take per shift","resumed":true}}
+{"ts":"2026-12-23T14:15:11.369Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"coder","detail":{"step":"code"}}
+{"ts":"2026-12-23T14:15:11.387Z","run":"night-20261223T141348Z","event":"tirion.started","item":"github-issue-74","role":"coder","detail":{"label":"round-0","attempt":1,"resumed":false}}
+{"ts":"2026-12-23T14:16:11.120Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":1}}
+{"ts":"2026-12-23T14:17:11.124Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":2}}
+{"ts":"2026-12-23T14:18:11.139Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":3}}
+{"ts":"2026-12-23T14:19:11.141Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":4}}
+{"ts":"2026-12-23T14:20:11.144Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":5}}
+{"ts":"2026-12-23T14:21:11.154Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"code","beat":6}}
+{"ts":"2026-12-23T14:22:06.143Z","run":"night-20261223T141348Z","event":"tirion.finished","item":"github-issue-74","role":"coder","detail":{"label":"round-0","attempt":1,"status":"succeeded","exitCode":0,"session":"sess_ce633f5fe3a85a21"}}
+{"ts":"2026-12-23T14:22:06.145Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"coder","detail":{"step":"code","status":"succeeded","durationMs":414776}}
+{"ts":"2026-12-23T14:22:06.150Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"gatekeeper","detail":{"step":"verify"}}
+{"ts":"2026-12-23T14:22:11.155Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"verify","beat":7}}
+{"ts":"2026-12-23T14:22:59.961Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"gatekeeper","detail":{"step":"verify","status":"succeeded","durationMs":53811,"passed":true,"sha":"6ec88fea0a24cfadb4a12c0dec3c3f7a92461874"}}
+{"ts":"2026-12-23T14:22:59.966Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"gatekeeper","detail":{"step":"open_pr"}}
+{"ts":"2026-12-23T14:23:05.492Z","run":"night-20261223T141348Z","event":"pr.opened","item":"github-issue-74","role":"gatekeeper","detail":{"number":123,"url":"https://github.com/a1masssss/night-shift-crew/pull/123"}}
+{"ts":"2026-12-23T14:23:05.493Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"gatekeeper","detail":{"step":"open_pr","status":"succeeded","durationMs":5526}}
+{"ts":"2026-12-23T14:23:05.498Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"gatekeeper","detail":{"step":"gate"}}
+{"ts":"2026-12-23T14:23:11.156Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"gate","beat":8}}
+{"ts":"2026-12-23T14:24:11.160Z","run":"night-20261223T141348Z","event":"heartbeat","role":"supervisor","detail":{"item":"github-issue-74","step":"gate","beat":9}}
+{"ts":"2026-12-23T14:24:39.046Z","run":"night-20261223T141348Z","event":"gate.passed","item":"github-issue-74","role":"gatekeeper","detail":{"pr":123,"summary":"SonarQube quality gate passed, 2 GitHub checks passed","sha":"6ec88fea0a24cfadb4a12c0dec3c3f7a92461874","checks":[{"name":"SonarCloud Code Analysis","state":"passed","sha":"6ec88fea0a24cfadb4a12c0dec3c3f7a92461874"},{"name":"npm run check","state":"passed","sha":"6ec88fea0a24cfadb4a12c0dec3c3f7a92461874"}]}}
+{"ts":"2026-12-23T14:24:39.046Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"gatekeeper","detail":{"step":"gate","status":"succeeded","durationMs":93549}}
+{"ts":"2026-12-23T14:24:39.052Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"gatekeeper","detail":{"step":"merge"}}
+{"ts":"2026-12-23T14:24:44.583Z","run":"night-20261223T141348Z","event":"pr.merged","item":"github-issue-74","role":"gatekeeper","detail":{"number":123,"url":"https://github.com/a1masssss/night-shift-crew/pull/123"}}
+{"ts":"2026-12-23T14:24:44.584Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"gatekeeper","detail":{"step":"merge","status":"succeeded","durationMs":5533}}
+{"ts":"2026-12-23T14:24:44.589Z","run":"night-20261223T141348Z","event":"step.started","item":"github-issue-74","role":"supervisor","detail":{"step":"record"}}
+{"ts":"2026-12-23T14:24:50.549Z","run":"night-20261223T141348Z","event":"step.finished","item":"github-issue-74","role":"supervisor","detail":{"step":"record","status":"succeeded","durationMs":5960}}
+{"ts":"2026-12-23T14:24:50.831Z","run":"night-20261223T141348Z","event":"item.finished","item":"github-issue-74","role":"supervisor","detail":{"outcome":"merged","pr":"https://github.com/a1masssss/night-shift-crew/pull/123"}}
