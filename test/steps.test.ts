@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { type MergedChange, recordConventions } from "../src/conventions.ts";
 import { itemToJson } from "../src/item.ts";
+import type { Lesson } from "../src/memory.ts";
 import {
   coderPrompt,
   codeStep,
@@ -12,6 +14,7 @@ import {
   overBudget,
   recordStep,
   reviseStep,
+  type TaskDeps,
   TIME_BUDGET_REASON,
   verifyStep,
 } from "../src/steps.ts";
@@ -290,6 +293,97 @@ test("record asks for no lesson without a revision, and survives a memory that f
   assert.equal(asked, 1);
   assert.equal(written.outcome, "merged");
   assert.equal(ledger.entries().length, 2);
+});
+
+/**
+ * The deps with the conventions of a merged item asked from a fake model, which gives `reply` or
+ * throws it, and kept in a list.
+ */
+function withConventions(deps: TaskDeps, reply: string | Error) {
+  const prompts: string[] = [];
+  const kept: Lesson[] = [];
+  const ask = async (prompt: string) => {
+    prompts.push(prompt);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  const memory = {
+    lessons: async () => [],
+    remember: async (lesson: Lesson) => kept.push(lesson) > 0,
+  };
+  const conventions = (merged: MergedChange) => recordConventions({ ask, memory }, merged);
+  return { deps: { ...deps, conventions }, prompts, kept };
+}
+
+test("record asks the model once for the conventions of a merged item, before the ledger entry", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const { deps, prompts, kept } = withConventions(options.deps, '["Add a test with each fix."]');
+  const inLedger: boolean[] = [];
+  const conventions = async (merged: MergedChange) => {
+    inLedger.push(ledger.has("todo-1"));
+    await deps.conventions(merged);
+  };
+
+  const written = await recordStep(
+    { ...deps, conventions },
+    { item, code: { summary: "Added the tests." }, merge: { merged: true } },
+  );
+
+  assert.equal(prompts.length, 1);
+  assert.match(String(prompts[0]), /^Merged work item: Handle the empty list\n/);
+  assert.match(String(prompts[0]), /in the Coder's words:\nAdded the tests\.\n/);
+  assert.deepEqual(
+    kept.map((lesson) => [lesson.content, lesson.tags]),
+    [["Repo convention: Add a test with each fix.", ["lesson", "convention"]]],
+  );
+  assert.deepEqual(inLedger, [false]);
+  assert.equal(written.outcome, "merged");
+});
+
+test("record asks for no conventions of an item that was not merged", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const { deps, prompts, kept } = withConventions(options.deps, '["Add a test with each fix."]');
+
+  const left = await recordStep(deps, {
+    item,
+    code: { summary: "Half done." },
+    revise: { round: 4, exhausted: true, reason: "Not green", feedback: "last output" },
+  });
+  const failed = await recordStep(deps, {
+    item: { ...item, id: "todo-2" },
+    code: { summary: "Done." },
+    merge: { merged: false, reason: "The branch is behind main" },
+  });
+
+  assert.equal(left.outcome, "needs-human");
+  assert.equal(failed.outcome, "failed");
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(kept, []);
+  assert.equal(ledger.entries().length, 2);
+});
+
+test("an item stays merged when its conventions cannot be asked for or kept", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const down = withConventions(options.deps, new Error("the model is down"));
+  const broken = {
+    ...options.deps,
+    conventions: async () => {
+      throw new Error("the memory file is locked");
+    },
+  };
+  const merged = { code: { summary: "Done." }, merge: { merged: true } };
+
+  const first = await recordStep(down.deps, { item, ...merged });
+  const second = await recordStep(broken, { item: { ...item, id: "todo-2" }, ...merged });
+
+  assert.equal(down.prompts.length, 1);
+  assert.deepEqual(down.kept, []);
+  assert.equal(first.outcome, "merged");
+  assert.equal(second.outcome, "merged");
+  assert.deepEqual(
+    ledger.entries().map((entry) => entry.outcome),
+    ["merged", "merged"],
+  );
 });
 
 const PR = { number: 1, url: "https://github.example/pull/1" };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelProvider, ModelRequest, ModelResponse } from "@future-agi/omega-core";
 import {
+  CONVENTIONS_INSTRUCTIONS,
   createReviewer,
   GATEKEEPER_AGENT_ID,
   GATEKEEPER_INSTRUCTIONS,
@@ -40,6 +41,16 @@ test("the gatekeeper is an agent with the configured model and no tools", () => 
   assert.equal(gatekeeper.spec.model, "anthropic:claude-sonnet-5-5");
   assert.equal(gatekeeper.spec.instructions, GATEKEEPER_INSTRUCTIONS);
   assert.deepEqual(gatekeeper.tools, []);
+});
+
+test("the same agent goes by other instructions when it names the conventions of a merge", () => {
+  const gatekeeper = gatekeeperAgent("fake", CONVENTIONS_INSTRUCTIONS);
+
+  assert.equal(gatekeeper.spec.id, GATEKEEPER_AGENT_ID);
+  assert.equal(gatekeeper.spec.instructions, CONVENTIONS_INSTRUCTIONS);
+  assert.deepEqual(gatekeeper.tools, []);
+  assert.match(CONVENTIONS_INSTRUCTIONS, /Do not invent a convention/);
+  assert.match(CONVENTIONS_INSTRUCTIONS, /Answer with the JSON array you are asked for only/);
 });
 
 test("the instructions keep the note to the findings and the gate untouched", () => {

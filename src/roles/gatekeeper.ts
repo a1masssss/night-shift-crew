@@ -18,13 +18,30 @@ Rules:
 - Nobody can answer questions. Do not ask any.
 - Answer with the note only, in at most 300 words.`;
 
-/** The Gatekeeper agent. It has no tools: the gate decides, the agent only words the findings. */
-export function gatekeeperAgent(model: string): OmegaAgent {
+/** What the Gatekeeper agent goes by when it is asked for the conventions of a merged item. */
+export const CONVENTIONS_INSTRUCTIONS = `You are the Gatekeeper of an unattended overnight engineering crew.
+A pull request written by the Coder passed the gate and was merged. You are given the work item and what changed. Name the conventions of the repository that the change followed, so that later work follows them too.
+
+Rules:
+- Use only what you are given. Do not invent a convention the change does not show.
+- A convention is a general rule of the repository, not a description of this change.
+- Nobody can answer questions. Do not ask any.
+- Answer with the JSON array you are asked for only, with no code fence and no other text.`;
+
+/**
+ * The Gatekeeper agent. It has no tools: the gate decides, the agent only words the findings, or
+ * with `CONVENTIONS_INSTRUCTIONS` names the conventions a merged item followed.
+ */
+export function gatekeeperAgent(
+  model: string,
+  instructions: string = GATEKEEPER_INSTRUCTIONS,
+): OmegaAgent {
   return agent({
     id: GATEKEEPER_AGENT_ID,
     name: "Gatekeeper",
-    description: "Turns the findings on a pull request that failed the gate into a review note.",
-    instructions: GATEKEEPER_INSTRUCTIONS,
+    description:
+      "Turns the findings on a pull request that failed the gate into a review note, and names the conventions a merged one followed.",
+    instructions,
     model,
     tools: [],
   });

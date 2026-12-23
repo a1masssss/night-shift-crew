@@ -341,7 +341,7 @@ Every key is always present, in the order above, and the same facts give the sam
 
 ## Memory
 
-The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`. When an item needed a revision, its `record` step keeps what failed and how it was fixed; when an item is left for a human, what failed last. A gate that gave no verdict in time is tagged `flaky-check`.
+The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`. When an item needed a revision, its `record` step keeps what failed and how it was fixed; when an item is left for a human, what failed last. A gate that gave no verdict in time is tagged `flaky-check`. After a merge the Gatekeeper agent is asked once for the repo conventions the change followed; at most two per item are kept, tagged `convention`, and one the memory already holds is not kept again.
 
 The Planner agent carries an Omega memory policy. Before it writes a brief, the runtime searches the store with the work item's text and adds the matching lessons to the agent's context, at most five. The Planner only reads the memory, and recalling costs no model call.
 
@@ -367,6 +367,7 @@ src/
   ledger.ts            append-only ledger
   runlog.ts            JSONL run log and heartbeat
   memory.ts            the lessons kept across nights
+  conventions.ts       the repo conventions a merged item followed, kept as lessons
   report.ts            the facts, the Markdown and the JSON of the morning report
   reporter.ts          gathers the facts, writes, commits and posts the report
   roles/               planner, gatekeeper and reporter agent specs

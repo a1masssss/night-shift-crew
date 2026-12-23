@@ -1,4 +1,5 @@
 import type { JsonObject } from "@future-agi/omega-core";
+import type { MergedChange } from "./conventions.ts";
 import { activeMinutes } from "./duration.ts";
 import { type FindingsCap, findingsForPrompt } from "./findings-cap.ts";
 import { type BacklogItem, itemFromJson } from "./item.ts";
@@ -93,6 +94,8 @@ export interface TaskDeps {
   readonly findings?: FindingsCap;
   /** Keeps what an item taught the crew, for the briefs of later nights (`CrewMemory.learn`). */
   readonly remember?: (learned: Learned) => Promise<void>;
+  /** Keeps the repo conventions a merged item followed, for later briefs (`recordConventions`). */
+  readonly conventions?: (merged: MergedChange) => Promise<void>;
   readonly log?: StepLog;
 }
 
@@ -409,8 +412,26 @@ async function keepLesson(
 }
 
 /**
+ * Has the repo conventions a merged item followed kept in the memory. Like its lesson, they are
+ * a help for later nights: the item stays merged whether they could be kept or not.
+ */
+async function keepConventions(
+  deps: TaskDeps,
+  outcome: LedgerOutcome,
+  merged: MergedChange,
+): Promise<void> {
+  if (!deps.conventions || outcome !== "merged") return;
+  try {
+    await deps.conventions(merged);
+  } catch {
+    // Not kept: the ledger entry is what the item must leave.
+  }
+}
+
+/**
  * Appends the outcome of an item to the ledger, which keeps one entry per item. The lesson goes
- * to the memory first, by the item's id, so a kill between the two loses neither.
+ * to the memory first, by the item's id, so a kill between the two loses neither; so do the
+ * conventions of a merged item, by their own text.
  */
 async function writeOutcome(deps: TaskDeps, input: JsonObject): Promise<LedgerEntry> {
   const item = itemFromJson(input.item);
@@ -433,6 +454,7 @@ async function writeOutcome(deps: TaskDeps, input: JsonObject): Promise<LedgerEn
     ...(gate === "" ? {} : { detail: { gate } }),
   };
   await keepLesson(deps, revise, { item, outcome: result.outcome, rounds, summary });
+  await keepConventions(deps, result.outcome, { title: item.title, summary });
   return deps.ledger.record(entry);
 }
 
