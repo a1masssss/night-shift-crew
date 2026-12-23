@@ -44,7 +44,7 @@ One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunn
 3. `verify`: run `npm run check` in the worktree. On failure go back to `code` with the output.
 4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch. The PR carries one summary comment: the backlog item (source, id, title), how many revise rounds have run, and the Planner's acceptance criteria as an unchecked checklist. It is written when the PR opens and the same comment is updated on every later pass; it is found by the hidden marker `<!-- nightshift:pr-summary -->` among the PR's comments, so a restart does not add a second one. A comment that cannot be written is logged as `pr.summary.failed` and changes nothing for the item.
 5. `gate`: poll the SonarQube quality gate for the PR and the GitHub checks, up to a timeout.
-6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why.
+6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why. The feedback in a revise prompt is at most `limits.findingsMaxChars` characters (default 12000, one character being one string unit). Longer feedback keeps its first `ceil(limit / 2)` and its last `floor(limit / 2)` characters, with the line `[... <N> characters cut; full text: <path> ...]` between them, where `<N>` is the number of characters cut and `<path>` is `.nightshift/tirion/<item-id>/round-<round>-findings.txt`, the file the full text is written to. Feedback at or under the limit goes in whole and no file is written.
 7. `record`: append the outcome to the ledger.
 
 An item also has a time budget, `limits.itemMinutes` (default 90). Its active time is the sum of the durations of its finished steps in the run log (`durationMs` of each `step.finished`), over every round. The time between steps, the time the process was down and a step that was started and never finished count for nothing, so the time is the same after a restart. Before `plan`, `code` and `gate` start, and in `revise`, an item whose active time is greater than the budget is given up the way it is after the last revise round, with the reason `time budget exceeded`. A step that is running is never stopped, so an item can pass its budget by the step in flight and the short steps up to the next check.
@@ -78,7 +78,7 @@ State lives in `.nightshift/` (git-ignored).
 - Subagent `timeoutMs` is set explicitly (default 30 minutes); Omega's default of 2 minutes is too short.
 - The model credential is passed to the child explicitly (`secretEnv`), since Omega strips the environment.
 - Exit code 75 (provider connection lost) is retried up to 3 times with backoff. Any other non-zero exit is a failed attempt and counts against the revise limit.
-- Each run's result file and session export are kept under `.nightshift/tirion/<item-id>/` as evidence.
+- Each run's result file and session export are kept under `.nightshift/tirion/<item-id>/` as evidence, beside the full findings of a revise round that were too long for its prompt (`round-<round>-findings.txt`).
 
 ## Run log
 

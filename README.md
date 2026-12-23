@@ -143,6 +143,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. |
+| `limits.findingsMaxChars` | 12000 | Characters of the check output or the gate findings that a revise round puts in Tirion's prompt. Longer findings keep their first and last halves around a line that says how many characters were cut, and the full text goes to `.nightshift/tirion/<item-id>/round-<n>-findings.txt`, which that line names. |
 | `sources` | all | Any of `sonar`, `github-issues`, `github-ci`, `coverage`, `todo`, `skipped-tests`, `dependencies`. |
 | `sourceWeights` | none | Optional. A number for each source, added to the priority of its items before the backlog is ordered. |
 

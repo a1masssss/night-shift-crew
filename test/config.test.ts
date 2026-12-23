@@ -89,6 +89,24 @@ test("a time budget that is not a positive whole number of minutes is rejected",
   }
 });
 
+test("the findings of a revise round are capped at 12000 characters unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.findingsMaxChars, 12000);
+  assert.equal(parseConfig(minimal).limits.findingsMaxChars, 12000);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.findingsMaxChars, 12000);
+  const custom = parseConfig({ ...minimal, limits: { findingsMaxChars: 3000 } });
+  assert.equal(custom.limits.findingsMaxChars, 3000);
+});
+
+test("a findings cap that is not a positive whole number of characters is rejected", () => {
+  for (const findingsMaxChars of [0, -12000, 1.5, "12000", "many", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { findingsMaxChars } }),
+      ["limits.findingsMaxChars must be a positive integer"],
+      JSON.stringify(findingsMaxChars),
+    );
+  }
+});
+
 test("a configuration without source weights has none", () => {
   assert.equal(parseConfig(minimal).sourceWeights, undefined);
   assert.equal("sourceWeights" in parseConfig(minimal), false);

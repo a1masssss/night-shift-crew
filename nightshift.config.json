@@ -17,7 +17,8 @@
     "gateTimeoutMinutes": 30,
     "gatePollSeconds": 30,
     "maxSupersteps": 128,
-    "idleSleepSeconds": 300
+    "idleSleepSeconds": 300,
+    "findingsMaxChars": 12000
   },
   "sources": [
     "sonar",

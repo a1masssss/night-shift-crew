@@ -306,6 +306,43 @@ test("what the cleanup of a finished item cannot remove is in the run log", asyn
   ]);
 });
 
+test("a crew caps the findings of a revise round at limits.findingsMaxChars", async (t) => {
+  const dir = tempDir(t);
+  const world = new FakeWorld(dir);
+  const output = `HEAD-${"a failing test ".repeat(20)}-TAIL`;
+  const crew = createCrew({
+    config: parseConfig({
+      target: { repo: "acme/app", path: join(dir, "repo") },
+      sonar: { projectKey: "acme_app" },
+      limits: { reviseRounds: 1, findingsMaxChars: 10 },
+    }),
+    secrets: SECRETS,
+    settings: { model: "fake", reportIssue: false },
+    env: {},
+    stateDir: join(dir, STATE_DIR),
+    runsDir: join(dir, RUNS_DIR),
+    reportsDir: join(dir, "reports"),
+    log: () => {},
+    providers: [world.model],
+    coder: world.coder,
+    fetch: fakeFetch({}).fetch,
+    sleep: async () => {},
+    now: fakeClock(),
+    // The local checks never pass: the one revise round gets their output.
+    run: async (command) => ({ exitCode: command === "npm" ? 1 : 0, stdout: output, stderr: "" }),
+  });
+  t.after(() => crew.dispose());
+
+  await crew.runItem(ITEM, new AbortController().signal);
+
+  const path = ".nightshift/tirion/todo-1/round-1-findings.txt";
+  const marker = `[... ${output.length - 10} characters cut; full text: ${path} ...]`;
+  const prompts = world.startsOf("code").map((call) => String(call.prompt));
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1]?.includes(`HEAD-\n${marker}\n-TAIL`), prompts[1]);
+  assert.equal(readFileSync(join(dir, path), "utf8"), output);
+});
+
 test("by default the crew is on the configured model, Tirion and a sandbox of the checkout", async (t) => {
   const dir = tempDir(t);
   const before = { ...process.env };

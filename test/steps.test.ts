@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { itemToJson } from "../src/item.ts";
 import {
@@ -52,6 +54,92 @@ test("a revision prompt says what failed and why", () => {
   assert.doesNotMatch(prompt, /Task brief from the Planner/);
   // Feedback with no known cause is not a revision.
   assert.match(coderPrompt(ITEM, "b", { round: 1, cause: "weather" }), /^Implement this work item/);
+});
+
+test("a revision prompt carries its feedback as the caller fits it, by the round", () => {
+  const feedback = { round: 2, cause: "check", feedback: "a long output" };
+
+  const prompt = coderPrompt(ITEM, "b", feedback, (whole, round) => `${round}: ${whole.length}`);
+
+  assert.match(prompt, /The end of its output:\n2: 13\n\nFix this on the same branch/);
+  assert.doesNotMatch(prompt, /a long output/);
+  // The first prompt has no feedback to fit.
+  const first = coderPrompt(ITEM, "b", null, () => assert.fail("nothing to fit"));
+  assert.equal(first, coderPrompt(ITEM, "b", null));
+});
+
+/** A fixture whose crew caps the findings at `maxChars`, with `.nightshift` under its directory. */
+function capped(t: TestContext, maxChars: number) {
+  const root = tempDir(t);
+  const { world, options } = taskFixture(root);
+  const evidenceDir = join(root, ".nightshift", "tirion");
+  const deps = { ...options.deps, findings: { maxChars, evidenceDir, root } };
+  /** The prompt of the code step for a revise round with these findings. */
+  const promptOf = async (round: number, feedback: string) => {
+    await codeStep(deps, { item, brief: "b", feedback: { round, cause: "gate", feedback } });
+    return String(world.startsOf("code").at(-1)?.prompt);
+  };
+  return { root, itemDir: join(evidenceDir, "todo-1"), promptOf };
+}
+
+test("code cuts findings over the cap and keeps the full text in a file the prompt names", async (t) => {
+  const { root, itemDir, promptOf } = capped(t, 20);
+  const findings = `FIRST-TEN-${"S1481 in the middle. ".repeat(30)}-LAST-TEN-`;
+  const path = ".nightshift/tirion/todo-1/round-1-findings.txt";
+
+  const prompt = await promptOf(1, findings);
+
+  const marker = `[... ${findings.length - 20} characters cut; full text: ${path} ...]`;
+  assert.ok(
+    prompt.includes(`Findings:\nFIRST-TEN-\n${marker}\n-LAST-TEN-\n\nFix this on the same branch`),
+    prompt,
+  );
+  assert.equal(prompt.includes("S1481 in the middle"), false);
+  assert.deepEqual(readdirSync(itemDir), ["round-1-findings.txt"]);
+  assert.equal(readFileSync(join(root, path), "utf8"), findings);
+});
+
+test("code leaves findings at or under the cap as they are and writes no file", async (t) => {
+  const { root, promptOf } = capped(t, 20);
+  const feedback = { round: 1, cause: "gate", feedback: "exactly 20 chars ..." };
+
+  const prompt = await promptOf(1, feedback.feedback);
+
+  assert.equal(prompt, coderPrompt(ITEM, "b", feedback));
+  assert.equal(existsSync(join(root, ".nightshift")), false);
+});
+
+test("each round of an item keeps its own findings file", async (t) => {
+  const { itemDir, promptOf } = capped(t, 4);
+
+  const first = await promptOf(1, "the findings of round one");
+  const second = await promptOf(2, "the findings of round two");
+
+  assert.match(first, /todo-1\/round-1-findings\.txt/);
+  assert.match(second, /todo-1\/round-2-findings\.txt/);
+  assert.deepEqual(readdirSync(itemDir).sort(), ["round-1-findings.txt", "round-2-findings.txt"]);
+  assert.equal(
+    readFileSync(join(itemDir, "round-1-findings.txt"), "utf8"),
+    "the findings of round one",
+  );
+  assert.equal(
+    readFileSync(join(itemDir, "round-2-findings.txt"), "utf8"),
+    "the findings of round two",
+  );
+});
+
+test("the first round of an item is not capped", async (t) => {
+  const root = tempDir(t);
+  const { world, options } = taskFixture(root);
+  const findings = { maxChars: 4, evidenceDir: join(root, ".nightshift", "tirion"), root };
+
+  await codeStep({ ...options.deps, findings }, { item, brief: "A brief of many characters." });
+
+  assert.equal(
+    world.startsOf("code")[0]?.prompt,
+    coderPrompt(ITEM, "A brief of many characters.", null),
+  );
+  assert.equal(existsSync(join(root, ".nightshift")), false);
 });
 
 test("revise names the step that failed in this pass, not an older one", async (t) => {
