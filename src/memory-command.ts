@@ -177,6 +177,11 @@ const SUBCOMMANDS = new Map<string, Subcommand>([
   ["prune", { run: prune, switches: [DRY_RUN_FLAG], valued: [OLDER_THAN_FLAG] }],
 ]);
 
+/** Every flag of the subcommands, each once: what a completion script offers after `memory`. */
+export const MEMORY_FLAGS: readonly string[] = [
+  ...new Set([...SUBCOMMANDS.values()].flatMap((sub) => [...sub.switches, ...sub.valued])),
+];
+
 /**
  * `memory list` and `memory prune`: lists the lessons the crew keeps, or removes the old ones,
  * and returns the exit code. An unknown or missing subcommand, a flag that is not one of the

@@ -1,6 +1,7 @@
 import { join, relative, resolve } from "node:path";
 import { CheckpointStore } from "./checkpoint.ts";
 import { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG, splitConfigFlag } from "./cli-flags.ts";
+import { type CompletionTable, completionScript, isShell, SHELL_NAMES } from "./completion.ts";
 import {
   CONFIG_ENV,
   ConfigError,
@@ -23,7 +24,13 @@ import {
   STATE_DIR,
   statePaths,
 } from "./crew.ts";
-import { type DashboardSource, nodeServer, runDashboard, type ServerFactory } from "./dashboard.ts";
+import {
+  type DashboardSource,
+  nodeServer,
+  PORT_FLAG,
+  runDashboard,
+  type ServerFactory,
+} from "./dashboard.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
 import { type Env, type EnvSource, loadEnv, pickEnv, processEnv } from "./env.ts";
@@ -32,7 +39,7 @@ import { githubRemote } from "./gatekeeper.ts";
 import { runHistory } from "./history.ts";
 import { Ledger } from "./ledger.ts";
 import { CrewMemory } from "./memory.ts";
-import { OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
+import { MEMORY_FLAGS, OLDER_THAN_FLAG, runMemoryCommand, TAG_FLAG } from "./memory-command.ts";
 import { createNotifier, type NotifyFetch, type RunNotifier } from "./notify.ts";
 import { pauseFileCheck } from "./pause.ts";
 import { createFilePublisher, DEFAULT_PUBLISH_REMOTE, type PublishFile } from "./publish.ts";
@@ -84,10 +91,13 @@ export const USAGE = [
   `  timeline <run-log> ${OUT_FLAG} <file.html>  write a run log as one HTML timeline page`,
   `  memory list [${TAG_FLAG} <t>] [${JSON_FLAG}]  list the lessons the crew keeps, oldest first`,
   `  memory prune ${OLDER_THAN_FLAG} <days> [${DRY_RUN_FLAG}]  remove the lessons older than that`,
+  `  completion ${SHELL_NAMES.join("|")}  print the completion script of a shell, for every command and flag`,
   "",
   "Options:",
   `  ${CONFIG_FLAG} <path>  the configuration file, for every command (default: ${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH})`,
 ].join("\n");
+
+export const COMPLETION_USAGE = `Usage: npm run nightshift -- completion ${SHELL_NAMES.join("|")}`;
 
 /** What a command acts through: the process in production, fakes in tests. */
 export interface CliContext {
@@ -563,10 +573,29 @@ function memory(ctx: CliContext, args: readonly string[]): Promise<ExitCode> {
   });
 }
 
+/**
+ * `completion bash|zsh`: prints the completion script of a shell, written from the command table
+ * `main` parses with. It reads nothing: no configuration, no credential, no file. Anything but
+ * one known shell is the usage on standard error and `USAGE`.
+ */
+function completion(ctx: CliContext, args: readonly string[]): ExitCode {
+  const [shell, ...extra] = args;
+  if (!isShell(shell) || extra.length > 0) {
+    ctx.err(COMPLETION_USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  // The script ends with a newline, and so does a line `out` prints: only one of them is kept.
+  ctx.out(completionScript(shell, COMMAND_TABLE).trimEnd());
+  return EXIT_CODES.OK;
+}
+
 /** A command and what may follow its name. */
 interface Command {
   readonly run: (ctx: CommandContext, args: readonly string[]) => ExitCode | Promise<ExitCode>;
-  /** The flags that may follow. @default none */
+  /**
+   * The flags that may follow, the ones a command with operands parses itself included: a
+   * completion script offers them. @default none
+   */
   readonly flags?: readonly string[];
   /** True for a command that takes arguments of its own, such as a file, and checks them itself. */
   readonly operands?: boolean;
@@ -585,12 +614,24 @@ const COMMANDS = new Map<string, Command>([
   ["config", { run: showConfig, flags: [JSON_FLAG] }],
   ["history", { run: history, flags: [JSON_FLAG] }],
   ["verify-log", { run: verifyLog, operands: true }],
-  ["dashboard", { run: dashboard, operands: true }],
-  ["timeline", { run: timeline, operands: true }],
-  ["memory", { run: memory, operands: true }],
+  ["dashboard", { run: dashboard, operands: true, flags: [PORT_FLAG] }],
+  ["timeline", { run: timeline, operands: true, flags: [OUT_FLAG] }],
+  ["memory", { run: memory, operands: true, flags: MEMORY_FLAGS }],
+  ["completion", { run: completion, operands: true }],
 ]);
 
 const HELP = ["help", "--help", "-h"];
+
+/**
+ * The command table: every command and flag of `nightshift`, and the one list of them. `main`
+ * chooses a command from it, and the completion scripts are written from it.
+ */
+export const COMMAND_TABLE: CompletionTable = {
+  program: "nightshift",
+  commands: COMMANDS,
+  globalFlags: [CONFIG_FLAG],
+  help: HELP,
+};
 
 /** Prints the usage: what was asked for on standard output, or the answer to a line that is wrong. */
 function usage(ctx: CliContext, asked: boolean): ExitCode {
@@ -620,7 +661,7 @@ export async function main(argv: readonly string[], ctx: CliContext): Promise<Ex
   const [command = "", ...rest] = line.args;
   const chosen = COMMANDS.get(command);
   if (!chosen || !accepts(chosen, rest)) {
-    return usage(ctx, HELP.includes(command) && rest.length === 0);
+    return usage(ctx, COMMAND_TABLE.help.includes(command) && rest.length === 0);
   }
   try {
     const configPath = resolveConfigPath(line.path, ctx.env, ctx.cwd);

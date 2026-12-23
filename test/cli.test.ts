@@ -6,7 +6,17 @@ import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CheckpointStore } from "../src/checkpoint.ts";
-import { type CliContext, CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG, main, USAGE } from "../src/cli.ts";
+import {
+  type CliContext,
+  COMMAND_TABLE,
+  COMPLETION_USAGE,
+  CONFIG_FLAG,
+  DRY_RUN_FLAG,
+  JSON_FLAG,
+  main,
+  USAGE,
+} from "../src/cli.ts";
+import { completionScript } from "../src/completion.ts";
 import { type Crew, type CrewSetup, statePaths } from "../src/crew.ts";
 import { DASHBOARD_USAGE } from "../src/dashboard.ts";
 import { NOTHING_TO_TAKE } from "../src/dryrun.ts";
@@ -1637,6 +1647,32 @@ test("dashboard on a port that cannot be listened on fails with the reason", asy
   assert.equal(signals.listenerCount("SIGTERM"), 0);
 });
 
+test("completion prints the script of a shell and nothing else, without a configuration or a credential", async (t) => {
+  const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
+
+  for (const shell of ["bash", "zsh"] as const) {
+    assert.equal(await main(["completion", shell], context), EXIT_CODES.OK);
+    // One line of `out`: the script, whose last newline is the one `out` ends a line with.
+    assert.deepEqual(out.splice(0), [completionScript(shell, COMMAND_TABLE).trimEnd()]);
+  }
+  // --config is taken as for every command, and the file it names is not opened.
+  const missing = join(dir, "missing.json");
+  assert.equal(await main(["completion", "bash", CONFIG_FLAG, missing], context), EXIT_CODES.OK);
+  assert.equal(out.splice(0).length, 1);
+  assert.deepEqual(err, []);
+
+  // Exactly one shell follows the command, and it is bash or zsh.
+  for (const argv of [["completion"], ["completion", "fish"], ["completion", "bash", "zsh"]]) {
+    assert.equal(await main(argv, context), EXIT_CODES.USAGE, argv.join(" "));
+  }
+  assert.deepEqual(err, [COMPLETION_USAGE, COMPLETION_USAGE, COMPLETION_USAGE]);
+  assert.equal(COMPLETION_USAGE, "Usage: npm run nightshift -- completion bash|zsh");
+  assert.deepEqual(out, []);
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.match(USAGE, /^ {2}completion bash\|zsh /m);
+});
+
 /** One command line, the checkout it runs in and the exit code of the failure it shows. */
 interface FailureCase {
   readonly name: string;
@@ -1731,6 +1767,7 @@ function mainFailures(): FailureCase[] {
       scenario: bare,
       code: usage,
     },
+    { name: "completion without a shell", argv: ["completion"], scenario: bare, code: usage },
   ];
 }
 
@@ -1768,7 +1805,16 @@ test("the nightshift script runs a command as a process of its own", (t) => {
     env,
     encoding: "utf8",
   });
+  const script = spawnSync(process.execPath, [CLI, "completion", "zsh"], {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  });
 
+  // Standard output is the script alone, with the one newline that ends it.
+  assert.equal(script.status, EXIT_CODES.OK, script.stderr);
+  assert.equal(script.stdout, completionScript("zsh", COMMAND_TABLE));
+  assert.equal(script.stderr, "");
   assert.equal(status.status, EXIT_CODES.OK, status.stderr);
   assert.match(status.stdout, /^No run yet\./);
   assert.equal(json.status, EXIT_CODES.OK, json.stderr);
