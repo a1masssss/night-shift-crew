@@ -22,8 +22,9 @@ import {
 import type { CheckpointStore, StoredCheckpoint } from "./checkpoint.ts";
 import { type BacklogItem, itemToJson } from "./item.ts";
 import type { LedgerEntry } from "./ledger.ts";
-import { PLANNER_INPUT_TEMPLATE } from "./roles/planner.ts";
+import { PLANNER_INPUT_TEMPLATE, plannerInput } from "./roles/planner.ts";
 import type { Role } from "./runlog.ts";
+import { similarItemsSection } from "./similar-items.ts";
 import {
   codeStep,
   gateStep,
@@ -329,7 +330,8 @@ export async function runTask(options: TaskRunOptions): Promise<TaskRunResult> {
     role: "supervisor",
     detail: { source: item.source, title: item.title, resumed },
   });
-  const input = itemToJson(item);
+  // The item, and for the Planner the merged items of the ledger with a title like its own.
+  const input = plannerInput(itemToJson(item), similarItemsSection(item, deps.ledger.entries()));
   // Before `plan`, the first step of an item that has no checkpoint. A resumed item goes on at
   // `code`, `gate` or `revise`, which ask for themselves.
   if (!resumable && overBudget(deps, item.id)) {

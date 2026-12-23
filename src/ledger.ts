@@ -27,6 +27,11 @@ export interface LedgerEntry {
   readonly reviseRounds?: number;
   /** Anything else worth keeping, such as the quality gate result. */
   readonly detail?: JsonObject;
+  /**
+   * The files a merged item changed, as git names them from the root of the repository. Lines
+   * written before the field existed do not have it.
+   */
+  readonly changedFiles?: readonly string[];
 }
 
 /** What a caller records; the ledger adds the timestamp. */

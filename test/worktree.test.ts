@@ -154,6 +154,50 @@ test("a failed install leaves no half-filled node_modules and the item goes on",
   assert.deepEqual(removed, [MODULES]);
 });
 
+test("the changed files of an item are those of its branch since it left the base", async () => {
+  const stdout = "src/list.ts\n\ntest/list.test.ts\r\n \ndocs/a file.md\n";
+  const { workspace, calls, cwds } = fakeGit({ "diff --name-only": { ...OK, stdout } });
+
+  const files = await workspace.changedFiles(ITEM);
+
+  // The paths as git prints them, without the blank lines.
+  assert.deepEqual(files, ["src/list.ts", "test/list.test.ts", "docs/a file.md"]);
+  assert.deepEqual(calls, ["git diff --name-only origin/main...night/todo-1"]);
+  assert.deepEqual(cwds, [REPO]);
+});
+
+test("a branch that changed nothing has no changed files", async () => {
+  const { workspace } = fakeGit({});
+
+  assert.deepEqual(await workspace.changedFiles(ITEM), []);
+});
+
+test("the changed files are asked against the configured base", async () => {
+  const calls: string[] = [];
+  const workspace = new GitWorkspace({
+    repoPath: "/repo",
+    worktreesDir: WORKTREES,
+    baseRef: "origin/release",
+    run: async (command, args) => {
+      calls.push([command, ...args].join(" "));
+      return OK;
+    },
+  });
+
+  await workspace.changedFiles(ITEM);
+
+  assert.deepEqual(calls, ["git diff --name-only origin/release...night/todo-1"]);
+});
+
+test("a git diff that fails is an error with git's words", async () => {
+  const { workspace } = fakeGit({ "diff --name-only": FAIL });
+
+  await assert.rejects(
+    workspace.changedFiles(ITEM),
+    /git diff failed for night\/todo-1: fatal: no/,
+  );
+});
+
 test("a finished item's worktree and local branch are removed by force", async () => {
   const { workspace, calls, cwds, removed, warnings } = fakeGit({});
 

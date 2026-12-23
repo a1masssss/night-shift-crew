@@ -7,6 +7,7 @@ import {
   PLANNER_MEMORY,
   PLANNER_RECALL_LIMIT,
   plannerAgent,
+  plannerInput,
 } from "../../src/roles/planner.ts";
 
 test("the planner is an agent with the configured model and no tools", () => {
@@ -44,4 +45,16 @@ test("the input template reads every field of the item", () => {
   for (const field of ["id", "source", "priority", "title", "detail"]) {
     assert.ok(PLANNER_INPUT_TEMPLATE.includes(`{{input.${field}}}`), field);
   }
+});
+
+test("the section on similar items follows the detail, after an empty line", () => {
+  const item = { id: "todo-1", detail: "Do it." };
+
+  assert.ok(PLANNER_INPUT_TEMPLATE.endsWith("{{input.detail}}{{input.similar}}"));
+  assert.deepEqual(plannerInput(item, "Similar items:\n- One"), {
+    ...item,
+    similar: "\n\nSimilar items:\n- One",
+  });
+  // Nothing is appended for an empty section, not even the empty line.
+  assert.deepEqual(plannerInput(item, ""), { ...item, similar: "" });
 });

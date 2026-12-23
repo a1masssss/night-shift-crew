@@ -386,6 +386,65 @@ test("an item stays merged when its conventions cannot be asked for or kept", as
   );
 });
 
+test("record keeps the files a merged item changed, as git names them", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const asked: string[] = [];
+  const workspace = {
+    ...options.deps.workspace,
+    changedFiles: async (of: { id: string }) => {
+      asked.push(of.id);
+      return ["src/list.ts", "docs/SPEC.md"];
+    },
+  };
+
+  await recordStep({ ...options.deps, workspace }, { item, merge: { merged: true } });
+
+  assert.deepEqual(asked, ["todo-1"]);
+  assert.deepEqual(ledger.get("todo-1")?.changedFiles, ["src/list.ts", "docs/SPEC.md"]);
+});
+
+test("an item stays merged, without changed files, when git cannot name them", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const workspace = {
+    ...options.deps.workspace,
+    changedFiles: async () => {
+      throw new Error("git diff failed for night/todo-1: fatal: bad revision");
+    },
+  };
+
+  const written = await recordStep(
+    { ...options.deps, workspace },
+    { item, code: { summary: "Done." }, merge: { merged: true } },
+  );
+
+  assert.equal(written.outcome, "merged");
+  assert.deepEqual(ledger.get("todo-1"), {
+    ts: "2026-12-22T20:00:00.000Z",
+    item: "todo-1",
+    outcome: "merged",
+    source: "todo",
+    title: "Handle the empty list",
+    summary: "Done.",
+    reviseRounds: 0,
+  });
+});
+
+test("record asks git for no files of an item that was not merged", async (t) => {
+  const { ledger, options } = taskFixture(tempDir(t));
+  const workspace = {
+    ...options.deps.workspace,
+    changedFiles: async () => assert.fail("not merged: nothing to ask"),
+  };
+
+  await recordStep(
+    { ...options.deps, workspace },
+    { item, merge: { merged: false, reason: "The branch is behind main" } },
+  );
+
+  assert.equal(ledger.get("todo-1")?.outcome, "failed");
+  assert.equal("changedFiles" in (ledger.get("todo-1") ?? {}), false);
+});
+
 const PR = { number: 1, url: "https://github.example/pull/1" };
 
 /** A pass of the workflow that ended at a red gate, as `revise` is given it. */

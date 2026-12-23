@@ -42,13 +42,13 @@ Sources are pluggable: one file per source under `src/scout/`, a common interfac
 
 One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunner`):
 
-1. `plan`: Planner writes the brief.
+1. `plan`: Planner writes the brief. Its prompt is the item and, when the ledger has any, the titles and the changed files of up to three merged items whose titles share a word with the item's. A word is a run of letters and digits of four characters or more, compared in lower case. The items with the most shared words come first, and of two with as many the one merged last. The item's own entry and an entry without changed files are left out, and every file of an entry is listed.
 2. `code`: Tirion implements it in a git worktree on branch `night/<item-id>`.
 3. `verify`: run `npm run check` in the worktree. On failure go back to `code` with the output.
 4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch. The PR carries one summary comment: the backlog item (source, id, title), how many revise rounds have run, and the Planner's acceptance criteria as an unchecked checklist. It is written when the PR opens and the same comment is updated on every later pass; it is found by the hidden marker `<!-- nightshift:pr-summary -->` among the PR's comments, so a restart does not add a second one. A comment that cannot be written is logged as `pr.summary.failed` and changes nothing for the item.
 5. `gate`: poll the SonarQube quality gate for the PR and the GitHub checks, up to a timeout.
 6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why. The feedback in a revise prompt is at most `limits.findingsMaxChars` characters (default 12000, one character being one string unit). Longer feedback keeps its first `ceil(limit / 2)` and its last `floor(limit / 2)` characters, with the line `[... <N> characters cut; full text: <path> ...]` between them, where `<N>` is the number of characters cut and `<path>` is `.nightshift/tirion/<item-id>/round-<round>-findings.txt`, the file the full text is written to. Feedback at or under the limit goes in whole and no file is written.
-7. `record`: append the outcome to the ledger.
+7. `record`: append the outcome to the ledger. The entry of a merged item has `changedFiles`: the paths `git diff --name-only <base>...<branch>` prints for its branch, relative to the root of the repository. When git fails the entry is written without the field and the item stays merged.
 
 An item also has a time budget, `limits.itemMinutes` (default 90). Its active time is the sum of the durations of its finished steps in the run log (`durationMs` of each `step.finished`), over every round. The time between steps, the time the process was down and a step that was started and never finished count for nothing, so the time is the same after a restart. Before `plan`, `code` and `gate` start, and in `revise`, an item whose active time is greater than the budget is given up the way it is after the last revise round, with the reason `time budget exceeded`. A step that is running is never stopped, so an item can pass its budget by the step in flight and the short steps up to the next check.
 
@@ -67,7 +67,7 @@ An item also has a time budget, `limits.itemMinutes` (default 90). Its active ti
 The process can be killed at any moment with `kill -9` and, when started again, carries on from where it stopped without redoing finished work.
 
 - **Checkpoints:** an `onEvent` saver writes every `workflow.checkpointed` event atomically (`.tmp` then rename) to `.nightshift/checkpoints/<item-id>.json`. On start, an in-flight item is resumed with `runner.resume(...)` from its checkpoint.
-- **Ledger:** `.nightshift/ledger.jsonl`, append-only, one line per finished item. An item in the ledger is never run again.
+- **Ledger:** `.nightshift/ledger.jsonl`, append-only, one line per finished item. An item in the ledger is never run again. A line written before a field existed, such as `changedFiles`, still loads.
 - **Idempotent side effects:** the step that was running when the process died runs again on resume, so every external effect is keyed by item id: branch name, worktree path, PR lookup by branch, merge check before merge.
 - **Tirion sessions:** the session id of each Tirion run is stored in the checkpoint state, and a resumed `code` step continues that session with `--resume <id>` instead of starting over.
 - **Service:** a systemd unit with `Restart=always` starts the supervisor again after a crash.
@@ -168,6 +168,7 @@ src/
   workflow.ts          the task workflow
   checkpoint.ts        atomic checkpoint saver and loader
   ledger.ts            append-only ledger
+  similar-items.ts     the merged items with a title like a new item's, for the Planner
   runlog.ts            JSONL run log and heartbeat
   runlog-schema.ts     the events of the run log and the check of one line
   notify.ts            the messages posted to the notification webhook

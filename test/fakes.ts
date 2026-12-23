@@ -26,6 +26,9 @@ export const ITEM: BacklogItem = {
 /** The convention the fake model names for every merged item it is asked about. */
 export const CONVENTION = "Tests replace the outside world with fakes.";
 
+/** The files the fake git names for the branch of every item. */
+export const CHANGED_FILES: readonly string[] = ["src/list.ts", "test/list.test.ts"];
+
 /** The result of each call of a step, by the number of calls that finished before it; true when absent. */
 export interface WorldScript {
   readonly code?: readonly boolean[];
@@ -187,6 +190,7 @@ export class FakeWorld {
         const passed = this.#script.verify?.[finished] ?? true;
         return { passed, output: passed ? "all checks passed" : `check failure ${finished + 1}` };
       }),
+    changedFiles: async () => [...CHANGED_FILES],
     release: async (item) => {
       this.#update((state) => {
         state.released = [...(state.released ?? []), item.id];

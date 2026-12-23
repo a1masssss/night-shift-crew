@@ -110,6 +110,19 @@ test("ignores lines that are not ledger entries and keeps the first of a duplica
   assert.deepEqual(new Ledger({ path }).entries(), [{ ts: "t1", item: "a", outcome: "merged" }]);
 });
 
+test("the changed files of a merged item are kept, and a line without them still loads", (t) => {
+  const path = join(tempDir(t), "ledger.jsonl");
+  writeFileSync(path, '{"ts":"t1","item":"old","outcome":"merged","title":"Old line"}\n');
+  const changedFiles = ["src/list.ts", "test/list.test.ts"];
+
+  new Ledger({ path, now: fakeClock() }).record({ item: "new", outcome: "merged", changedFiles });
+
+  const [old, added] = new Ledger({ path }).entries();
+  assert.deepEqual(old, { ts: "t1", item: "old", outcome: "merged", title: "Old line" });
+  assert.deepEqual(added?.changedFiles, changedFiles);
+  assert.equal(lineCount(path), 2);
+});
+
 test("refuses an entry without an item id", (t) => {
   const ledger = new Ledger({ path: join(tempDir(t), "ledger.jsonl") });
 

@@ -61,6 +61,11 @@ export interface Workspace {
   /** Runs the local checks in a worktree. */
   check(worktree: string): Promise<CheckResult>;
   /**
+   * The files the item's branch changed against the base it started from, as git names them from
+   * the root of the repository. Asked before `release`. Throws when git cannot say.
+   */
+  changedFiles(item: BacklogItem): Promise<string[]>;
+  /**
    * Removes a finished item's worktree and its local branch, with whatever is left in them:
    * uncommitted changes and commits that were never merged go too. The remote branch and the
    * pull request are not touched. Safe to call again, from any state a kill left behind.
@@ -263,6 +268,20 @@ export class GitWorkspace implements Workspace {
       timeoutMs: this.#options.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
     });
     return { passed: result.exitCode === 0, output: outputTail(result) };
+  }
+
+  /**
+   * Three dots: what the branch changed since it left the base, whatever was merged into the base
+   * since, the squashed commit of this very branch included.
+   */
+  async changedFiles(item: BacklogItem): Promise<string[]> {
+    const { branch } = itemWorkspace(this.#options.worktreesDir, item.id);
+    const base = this.#options.baseRef ?? DEFAULT_BASE_REF;
+    const diff = await this.#git(["diff", "--name-only", `${base}...${branch}`]);
+    if (diff.exitCode !== 0) {
+      throw new Error(`git diff failed for ${branch}: ${outputTail(diff)}`);
+    }
+    return diff.stdout.split(/\r?\n/).filter((line) => line.trim() !== "");
   }
 
   #git(args: readonly string[], cwd: string = this.#repo): Promise<CommandResult> {
