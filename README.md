@@ -178,6 +178,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.itemMinutes` | 90 | Minutes of work on one item before it is left for a human with the reason `time budget exceeded`. Counted from the finished steps in the run log, so a restart does not reset it and the time the process was down is not counted. |
 | `limits.tirionTimeoutMinutes` | 30 | Time limit of one Tirion run. |
 | `limits.tirionRetries` | 3 | Retries of a Tirion run that lost its provider connection (exit code 75). |
+| `limits.shiftTirionRuns` | 200 | Tirion runs of a whole shift, retries and revise rounds included. They are counted in the run log (`tirion.started`), so a restart does not reset the count. Once it reaches the limit no new item starts: the item in flight finishes, `budget.exhausted` is logged once and the run ends with the morning report. |
 | `limits.gateTimeoutMinutes` | 30 | How long the gate step waits for a verdict. |
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |

@@ -14,6 +14,7 @@
     "itemMinutes": 90,
     "tirionTimeoutMinutes": 30,
     "tirionRetries": 3,
+    "shiftTirionRuns": 200,
     "gateTimeoutMinutes": 30,
     "gatePollSeconds": 30,
     "maxSupersteps": 128,

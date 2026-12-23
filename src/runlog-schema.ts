@@ -99,6 +99,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
   "run.unpaused": HOLD,
   // The pid and the start time of the supervisor whose lock was taken over.
   "lock.recovered": { required: OF_THE_RUN, detail: { pid: "number", startedAt: "string" } },
+  // The Tirion runs in the log when the budget of the shift was found spent, and that budget.
+  "budget.exhausted": { required: OF_THE_RUN, detail: { runs: "number", limit: "number" } },
   "quality.measured": {
     required: OF_THE_RUN,
     detail: { at: "string", issues: "number?", coverage: "number?" },

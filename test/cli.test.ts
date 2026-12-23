@@ -60,6 +60,8 @@ const ITEM: BacklogItem = {
 interface Scenario {
   readonly env?: Record<string, string>;
   readonly sources?: readonly string[];
+  /** The `limits` of the configuration. @default none: every limit has its default */
+  readonly limits?: Readonly<Record<string, number>>;
   /** No configuration file is written. */
   readonly noConfig?: boolean;
   /** What a fake workflow run does once it has started. */
@@ -77,6 +79,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
       target: { repo: "acme/app" },
       sonar: { projectKey: "acme_app" },
       sources: scenario.sources ?? ["todo"],
+      ...(scenario.limits ? { limits: scenario.limits } : {}),
     };
     writeFileSync(join(dir, "nightshift.config.json"), JSON.stringify(config));
   }
@@ -322,6 +325,39 @@ test("a second start during the run carries on with it", async (t) => {
   assert.equal(events(first.runId)[0], "run.resumed");
   assert.equal(store.load()?.restarts, 1);
   assert.equal(store.load()?.runId, first.runId);
+});
+
+test("start gives the shift the budget of Tirion runs of the limits, counted in the run log", async (t) => {
+  const budget = 2;
+  const fixture = setup(t, { limits: { shiftTirionRuns: budget } });
+  const { context, out, store, events, dir, now } = fixture;
+  // The run an earlier process left, with its Tirion runs in the log.
+  const run = openRun(store, "07:00", new Date(EVENING)).state;
+  const log = new RunLog({ dir: join(dir, "runs"), runId: run.runId, now });
+  for (let attempt = 1; attempt <= budget; attempt += 1) {
+    log.append("tirion.started", {
+      item: "todo-0",
+      role: "coder",
+      detail: { label: "round-0", attempt, resumed: false },
+    });
+  }
+
+  assert.equal(await main(["start"], context), EXIT_OK);
+
+  // No scan and no item: the run closes with its report, hours before its end time.
+  assert.deepEqual(events(run.runId).slice(budget), [
+    "run.resumed",
+    "budget.exhausted",
+    "report.written",
+    "run.finished",
+  ]);
+  assert.deepEqual(log.entries().find((entry) => entry.event === "budget.exhausted")?.detail, {
+    runs: budget,
+    limit: budget,
+  });
+  assert.equal(store.load()?.finishedAt, new Date(EVENING).toISOString());
+  assert.match(String(out.at(-1)), /finished; items done in this process: 0\.$/);
+  assert.equal(fixture.setups[0]?.config.limits.shiftTirionRuns, budget);
 });
 
 test("a run found after its end time is closed, and a new one starts", async (t) => {
