@@ -75,9 +75,10 @@ npm run nightshift -- status    # current item, step, counts, last heartbeat
 npm run nightshift -- report    # write the morning report now
 npm run nightshift -- history   # list the past runs, one line each (--json: as one JSON array)
 npm run nightshift -- verify-log runs/<run-id>.jsonl   # check every line of a run log against the schema
+npm run nightshift -- dashboard --port 8080   # serve the run status as a page on 127.0.0.1
 ```
 
-`status` and `history` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
+`status`, `history` and `dashboard` read only what is on disk and need no credential. `scout` asks only for the credentials of the enabled sources. `start` and `report` need all three.
 
 `start --dry-run` scans the backlog once and prints one numbered line for each item `start` would take, in the order it would take them, with the item's source and priority. It needs the same credentials as `start`, but it only reads: no model, no Tirion, no pull request, and nothing written to the ledger or a run log.
 
@@ -109,6 +110,37 @@ Every key is always there. The exit code is the one `status` has without the fla
 | `currentStep` | The step that item last started; `null` when no item is in flight or it has started no step. |
 | `counts` | Items finished since the run started, by outcome: `merged`, `failed` and `needs-human`, each a number, all `0` without a run. |
 | `lastHeartbeat` | Time of the last heartbeat in the run log, ISO 8601 UTC; `null` before the first one or when the stored value is not a time. |
+
+### Dashboard
+
+`dashboard --port <n>` serves the status of the run as one web page, until Ctrl+C or SIGTERM:
+
+```sh
+npm run nightshift -- dashboard --port 8080
+# Dashboard: http://127.0.0.1:8080/ (read-only; Ctrl+C stops it)
+```
+
+- **`--port` is required**, a whole number from 1 to 65535; there is no default. Without it, or with anything else after the command, the usage is printed, no server starts and the exit code is 1. A port that is taken is an error with exit code 1 too.
+- **Localhost only.** The server listens on `127.0.0.1` and there is no flag to change that. To look from another machine, forward the port: `ssh -L 8080:127.0.0.1:8080 <host>`.
+- **Read-only.** It reads `.nightshift/run.json`, the run log under `runs/` and `.nightshift/ledger.jsonl` afresh at every request and never writes: no state, no lock, no log line. It needs no credential, no configuration and no running supervisor, and can run beside one. It is plain `node:http`, with no dependency.
+
+There are two routes, both for `GET` alone. Any other path is a 404 and any other method a 405.
+
+| Route | Answer |
+| --- | --- |
+| `GET /` | The page, `text/html`: one file with its script and style inline. It fetches `/api/status` every 5 seconds and shows the run, the item and the step, the counts, the events and the ledger. |
+| `GET /api/status` | The status, `application/json`, with the six keys below. |
+
+| Key | Meaning |
+| --- | --- |
+| `run` | The run in progress as `.nightshift/run.json` has it (`runId`, `startedAt`, `endAt`, `restarts`); `null` when there was never a run or the last one is finished. |
+| `item` | Id of the item in flight; `null` between items and without a run in progress. |
+| `step` | The step that item last started; `null` when no item is in flight or it has started no step. |
+| `counts` | The entries of the ledger by outcome: `merged`, `failed` and `needs-human`, each a number, all `0` for an empty ledger. |
+| `events` | The last 50 lines of the run's log, oldest first; `[]` without a run in progress. |
+| `ledger` | Every entry of the ledger, oldest first; `[]` when there is none. |
+
+Every key is always there, and before the first run the answer is still a 200. A file that cannot be read is a 500 that does not say why.
 
 ### What Tirion may run
 
@@ -201,7 +233,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history` and `verify-log` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history`, `verify-log` and `dashboard` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ## What a night leaves behind
 

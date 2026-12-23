@@ -49,7 +49,8 @@ function phaseOf(run: RunState, lastEvent: string | undefined, now: Date): RunPh
   return now.getTime() - last <= SILENCE_MS ? "running" : "silent";
 }
 
-function countOutcomes(entries: readonly LedgerEntry[]): Record<LedgerOutcome, number> {
+/** How many of the entries ended in each outcome; an outcome none ended in counts 0. */
+export function countOutcomes(entries: readonly LedgerEntry[]): Record<LedgerOutcome, number> {
   const counts = Object.fromEntries(LEDGER_OUTCOMES.map((outcome) => [outcome, 0]));
   for (const entry of entries) counts[entry.outcome] = (counts[entry.outcome] ?? 0) + 1;
   return counts as Record<LedgerOutcome, number>;

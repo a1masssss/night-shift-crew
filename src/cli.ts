@@ -21,6 +21,7 @@ import {
   STATE_DIR,
   statePaths,
 } from "./crew.ts";
+import { type DashboardSource, nodeServer, runDashboard, type ServerFactory } from "./dashboard.ts";
 import { localMachine, type Machine, runDoctor } from "./doctor.ts";
 import { dryRun } from "./dryrun.ts";
 import { githubRemote } from "./gatekeeper.ts";
@@ -82,6 +83,7 @@ export const USAGE = [
   "  doctor  check the machine before a shift, changing nothing",
   `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
   "  verify-log <file>  check every line of a run log against the schema",
+  "  dashboard --port <n>  serve the run status on 127.0.0.1, changing nothing",
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
@@ -104,6 +106,8 @@ export interface CliContext {
   readonly commandRunner?: (root: string) => RunCommand;
   /** What `doctor` reads of the machine. @default this machine */
   readonly machine?: Partial<Machine>;
+  /** Makes the HTTP server of `dashboard`. @default a `node:http` server */
+  readonly createServer?: ServerFactory;
   /** The pid `start` takes the supervisor lock with. @default the pid of this process */
   readonly pid?: number;
   /** Says whether the holder of the supervisor lock is alive. @default signal 0 to its pid */
@@ -443,6 +447,36 @@ function verifyLog(ctx: CliContext, args: readonly string[]): number {
   });
 }
 
+/** What `dashboard` reads, afresh at every request: the run, its log and the ledger on disk. */
+function dashboardSource(ctx: CliContext): DashboardSource {
+  const paths = statePaths(stateDirOf(ctx));
+  return {
+    run: () => new RunStateStore(paths.run).load(),
+    events: (runId) => readRunLog(join(ctx.cwd, RUNS_DIR, `${runId}.jsonl`)),
+    ledger: () => new Ledger({ path: paths.ledger }).entries(),
+  };
+}
+
+/**
+ * `dashboard --port <n>`: serves the status of the run as a page on `127.0.0.1`, until SIGTERM or
+ * SIGINT. It only reads what is on disk, and needs no credential and no running supervisor.
+ */
+async function dashboard(ctx: CliContext, args: readonly string[]): Promise<number> {
+  const stop = stopOnSignals(ctx.signals, () => ctx.exit(EXIT_FAILED));
+  try {
+    return await runDashboard({
+      args,
+      source: dashboardSource(ctx),
+      out: ctx.out,
+      err: ctx.err,
+      stop: stop.signal,
+      createServer: ctx.createServer ?? nodeServer,
+    });
+  } finally {
+    stop.dispose();
+  }
+}
+
 /** A command and what may follow its name. */
 interface Command {
   readonly run: (ctx: CliContext, args: readonly string[]) => number | Promise<number>;
@@ -464,6 +498,7 @@ const COMMANDS = new Map<string, Command>([
   ["doctor", { run: doctor }],
   ["history", { run: history, flags: [JSON_FLAG] }],
   ["verify-log", { run: verifyLog, operands: true }],
+  ["dashboard", { run: dashboard, operands: true }],
 ]);
 
 const HELP = ["help", "--help", "-h"];
