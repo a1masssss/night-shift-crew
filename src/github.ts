@@ -128,6 +128,24 @@ const PAGE = { per_page: 100 };
 /** The pages of comments read at most: a server that never sends a short page ends there. */
 const COMMENT_PAGES = 30;
 
+/** The label of what the crew works on: the issues handed to it and the pull requests it opens. */
+export const NIGHT_SHIFT_LABEL = "night-shift";
+
+/** What the label of a work source starts with, as in `source:github-issues`. */
+export const SOURCE_LABEL_PREFIX = "source:";
+
+/** The label that says which work source an item came from: the source's name as it is. */
+export function sourceLabel(source: string): string {
+  return `${SOURCE_LABEL_PREFIX}${source}`;
+}
+
+/** How a label the crew creates looks. One the repository has already keeps its own look. */
+export const CREW_LABEL_COLOR = "5319e7";
+export const CREW_LABEL_DESCRIPTION = "Set by the Night Shift crew";
+
+/** GitHub's answer to the creation of a label the repository has already. */
+const LABEL_EXISTS_STATUS = 422;
+
 /** A check run concluded one of these ways did not fail. */
 const PASSED_CONCLUSIONS = ["success", "neutral", "skipped"];
 
@@ -361,6 +379,31 @@ export class GitHubClient {
   /** Adds labels to an issue or a pull request. A label it has already stays as it is. */
   async addLabels(number: number, labels: readonly string[]): Promise<void> {
     await this.#api.send("POST", `${this.#repo}/issues/${number}/labels`, { labels: [...labels] });
+  }
+
+  /**
+   * Creates a label in the repository. One that is there already is left as it is, its colour and
+   * its description included: GitHub refuses the second one, and that refusal is not an error.
+   */
+  async ensureLabel(name: string): Promise<void> {
+    try {
+      await this.#api.send("POST", `${this.#repo}/labels`, {
+        name,
+        color: CREW_LABEL_COLOR,
+        description: CREW_LABEL_DESCRIPTION,
+      });
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== LABEL_EXISTS_STATUS) throw error;
+    }
+  }
+
+  /**
+   * Labels an issue or a pull request, with every label created first when the repository lacks
+   * it. Safe to repeat: a label that exists, in the repository or on the issue, stays as it is.
+   */
+  async applyLabels(number: number, labels: readonly string[]): Promise<void> {
+    for (const label of labels) await this.ensureLabel(label);
+    await this.addLabels(number, labels);
   }
 
   /** The text of the comments on an issue or a pull request, the first hundred. */

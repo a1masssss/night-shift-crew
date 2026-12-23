@@ -4,15 +4,13 @@ import {
   type GitHubClient,
   githubIssueItemId,
   type Issue,
+  NIGHT_SHIFT_LABEL,
 } from "../github.ts";
 import type { BacklogItem } from "../item.ts";
 import { oneLine, type WorkSource } from "./source.ts";
 
 /** The part of the GitHub client the source reads; tests pass a fake. */
 export type GitHubIssuesApi = Pick<GitHubClient, "issues">;
-
-/** The label that hands an issue to the crew. */
-export const NIGHT_SHIFT_LABEL = "night-shift";
 
 /** A person asked for it: before the routine findings of the same weight. */
 const ISSUE_PRIORITY = 1;

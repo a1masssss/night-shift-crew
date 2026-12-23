@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CREW_LABEL_COLOR,
+  CREW_LABEL_DESCRIPTION,
   GITHUB_ISSUES_SOURCE,
   GitHubClient,
   githubIssueItemId,
   githubIssueNumber,
+  NIGHT_SHIFT_LABEL,
+  SOURCE_LABEL_PREFIX,
+  sourceLabel,
 } from "../src/github.ts";
+import type { Fetch } from "../src/http.ts";
 import { type FakeReply, fakeFetch } from "./helpers.ts";
 
 const REPO = "https://api.github.com/repos/acme/app";
@@ -239,6 +245,127 @@ test("closing, labelling and commenting go to the pull request as an issue", asy
       ["POST", `${REPO}/issues/7/comments`, { body: "Left for a human." }],
     ],
   );
+});
+
+const LABELS = [NIGHT_SHIFT_LABEL, sourceLabel("todo")];
+const LABEL_EXISTS = {
+  message: "Validation Failed",
+  errors: [{ resource: "Label", code: "already_exists", field: "name" }],
+};
+
+function newLabel(name: string) {
+  return { name, color: CREW_LABEL_COLOR, description: CREW_LABEL_DESCRIPTION };
+}
+
+/**
+ * A GitHub that keeps its labels: those of the repository, where a second label of a name is
+ * refused as GitHub refuses it, and those of pull request 7, where a label is added once.
+ */
+function labelStore() {
+  const repository: Record<string, unknown>[] = [];
+  const onPullRequest: string[] = [];
+  const reply = (status: number, json: unknown) => ({
+    status,
+    text: async () => JSON.stringify(json),
+  });
+  const fetch: Fetch = async (url, init) => {
+    const body = JSON.parse(String(init.body));
+    if (url === `${REPO}/issues/7/labels`) {
+      const added = body.labels.filter((label: string) => !onPullRequest.includes(label));
+      onPullRequest.push(...added);
+      return reply(200, onPullRequest);
+    }
+    if (repository.some((label) => label.name === body.name)) return reply(422, LABEL_EXISTS);
+    repository.push(body);
+    return reply(201, body);
+  };
+  const github = new GitHubClient({ repo: "acme/app", token: "credential", fetch });
+  return { github, repository, onPullRequest };
+}
+
+test("the label of a work source is its name behind one prefix", () => {
+  assert.equal(NIGHT_SHIFT_LABEL, "night-shift");
+  assert.equal(SOURCE_LABEL_PREFIX, "source:");
+  assert.equal(sourceLabel(GITHUB_ISSUES_SOURCE), "source:github-issues");
+  // The name as it is: nothing is renamed or put in another case.
+  assert.equal(sourceLabel("Long Files"), "source:Long Files");
+});
+
+test("labels the repository lacks are created, then added to the pull request", async () => {
+  const { github, requests } = client({ "POST ": { status: 201, json: {} } });
+
+  await github.applyLabels(7, LABELS);
+
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url, request.body]),
+    [
+      ["POST", `${REPO}/labels`, newLabel("night-shift")],
+      ["POST", `${REPO}/labels`, newLabel("source:todo")],
+      ["POST", `${REPO}/issues/7/labels`, { labels: ["night-shift", "source:todo"] }],
+    ],
+  );
+});
+
+test("a label the repository has already is left as it is and added all the same", async () => {
+  const { github, requests } = client({
+    "/app/labels": { status: 422, json: LABEL_EXISTS },
+    "/issues/7/labels": { json: [{ name: "night-shift" }] },
+  });
+
+  await github.ensureLabel("night-shift");
+  await github.applyLabels(7, LABELS);
+
+  // Created or refused, and nothing else: no request changes the label that is there.
+  assert.deepEqual(
+    requests.map((request) => [request.method, request.url]),
+    [
+      ["POST", `${REPO}/labels`],
+      ["POST", `${REPO}/labels`],
+      ["POST", `${REPO}/labels`],
+      ["POST", `${REPO}/issues/7/labels`],
+    ],
+  );
+  assert.deepEqual(requests.at(-1)?.body, { labels: LABELS });
+});
+
+test("labelling a pull request twice leaves each label there once", async () => {
+  const { github, repository, onPullRequest } = labelStore();
+
+  await github.applyLabels(7, LABELS);
+  const once = { repository: [...repository], onPullRequest: [...onPullRequest] };
+  await github.applyLabels(7, LABELS);
+
+  assert.deepEqual(repository, LABELS.map(newLabel));
+  assert.deepEqual(onPullRequest, LABELS);
+  assert.deepEqual({ repository, onPullRequest }, once);
+});
+
+test("a label that cannot be created is an error, and nothing is added", async () => {
+  const refused = client({
+    "/app/labels": { status: 403, json: { message: "Resource not accessible" } },
+  });
+  const down = client({ "/app/labels": { status: 500, text: "oops" } });
+  const offline = client({ "/app/labels": new Error("socket hang up") });
+
+  await assert.rejects(refused.github.applyLabels(7, LABELS), /403 Resource not accessible/);
+  await assert.rejects(down.github.applyLabels(7, LABELS), /labels failed: 500 oops/);
+  await assert.rejects(offline.github.applyLabels(7, LABELS), /socket hang up/);
+  for (const { requests } of [refused, down, offline]) {
+    assert.deepEqual(
+      requests.map((request) => request.url),
+      [`${REPO}/labels`],
+    );
+  }
+});
+
+test("labels that cannot be added to the pull request are an error", async () => {
+  const { github, requests } = client({
+    "/app/labels": { status: 201, json: {} },
+    "/issues/7/labels": { status: 404, json: { message: "Not Found" } },
+  });
+
+  await assert.rejects(github.applyLabels(7, LABELS), /issues\/7\/labels failed: 404 Not Found/);
+  assert.equal(requests.length, 3);
 });
 
 test("the comments of a pull request are listed with their ids, page after page", async () => {
