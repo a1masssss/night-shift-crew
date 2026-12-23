@@ -33,6 +33,8 @@ export const RUN_EVENTS = [
   "report.written",
   // And the Gatekeeper: the summary comment of a pull request that could not be written.
   "pr.summary.failed",
+  // And the notifier: a message the webhook did not take.
+  "notify.failed",
 ] as const;
 
 export type RunEvent = (typeof RUN_EVENTS)[number];

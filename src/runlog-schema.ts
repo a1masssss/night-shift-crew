@@ -107,6 +107,8 @@ export const RUN_LOG_SCHEMA: Readonly<Record<RunEvent, EventSchema>> = {
     },
   },
   "pr.summary.failed": { required: OF_AN_ITEM, detail: { pr: "number", error: "string" } },
+  // The kind of the message, `start`, `given-up` or `end`, and the error or the status.
+  "notify.failed": { required: OF_THE_RUN, detail: { kind: "string", error: "string" } },
 };
 
 /** The type of each field of a line that not every event has. */

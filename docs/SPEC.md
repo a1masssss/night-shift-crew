@@ -109,6 +109,16 @@ The report is committed to the repo and, if `REPORT_ISSUE=1`, posted as a GitHub
 
 Beside it the Reporter writes `reports/<date>.json` from the same facts, for dashboards: `schemaVersion`, `date`, the headline numbers, and each item with its id, title, outcome, PR, `durationMs` and reason. A value there is none of is `null`, and no key is ever left out. The shape is documented in the README.
 
+## Notifications
+
+When `NOTIFY_WEBHOOK_URL` is set, the supervisor posts a short message to that Slack-compatible webhook, `{"text": "..."}` as JSON:
+
+- when a run starts (`run.started`; a process that resumes a run does not post it again), with the run id and the end time;
+- each time an item reaches the ledger as `needs-human`, with its id, its title and the reason;
+- when the run ends, after the Reporter and before `run.finished`, with the items merged, failed and left for a human since the run started, as `status` and the report count them, and the path of the report in the crew's checkout (`reports/<date>.md`). A run that is stopped posts no end message.
+
+Each message is one POST with a 5-second time limit, sent once and never retried. A post that throws, runs out of time or is not answered with a 2xx is logged as `notify.failed`, with the kind of the message (`start`, `given-up` or `end`) and the error or the status, and changes nothing for the run or its exit code. The URL is a secret: it is never written to the log, and where an error names it the log has `[webhook]` in its place. With the variable unset or blank nothing is posted and nothing is logged.
+
 ## Memory
 
 The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.nightshift/memory/`: what failed the gate before and how it was fixed, repo conventions, flaky checks. The Planner recalls them when writing a brief.
@@ -122,6 +132,8 @@ The crew keeps lessons across nights in an Omega `FileMemoryStore` under `.night
 - `SONARQUBE_TOKEN`
 
 Model for Omega agents: `OMEGA_MODEL`, default an `anthropic:` model.
+
+Optional: `NOTIFY_WEBHOOK_URL`, the webhook of the notifications. It is not one of the credentials `doctor` checks.
 
 ## CLI
 
@@ -149,6 +161,7 @@ src/
   ledger.ts            append-only ledger
   runlog.ts            JSONL run log and heartbeat
   runlog-schema.ts     the events of the run log and the check of one line
+  notify.ts            the messages posted to the notification webhook
   roles/               planner, gatekeeper, reporter agent specs
   scout/               one file per work source
   tirion.ts            Tirion subagent profile and result parsing

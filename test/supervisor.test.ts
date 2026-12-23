@@ -6,6 +6,7 @@ import { type TestContext, test } from "node:test";
 import { CheckpointStore } from "../src/checkpoint.ts";
 import { type BacklogItem, itemToJson } from "../src/item.ts";
 import { Ledger, type LedgerOutcome } from "../src/ledger.ts";
+import { createNotifier, type RunNotifier } from "../src/notify.ts";
 import { PAUSE_POLL_INTERVAL_MS } from "../src/pause.ts";
 import { RunLog } from "../src/runlog.ts";
 import type { Backlog } from "../src/scout/scout.ts";
@@ -36,6 +37,9 @@ function item(id: string, priority = 2): BacklogItem {
 
 const A = item("a");
 const B = item("b");
+
+/** Where the fake Reporter says the morning report is. */
+const REPORT = "reports/2026-12-23.md";
 
 /** What the fake workflow run of an item does; `merged` when the item has no entry. */
 type Play =
@@ -102,6 +106,7 @@ function setup(t: TestContext, scenario: Scenario = {}) {
     },
     report: async () => {
       calls.reports += 1;
+      return REPORT;
     },
     publish: async () => {
       calls.publishes += 1;
@@ -657,6 +662,166 @@ test("a push or a report that fails is logged and does not stop the run", async 
   assert.deepEqual(finished?.detail, { items: 0, reportError: "the model is down" });
   assert.equal(failed?.event, "log.publish.failed");
   assert.deepEqual(failed?.detail, { error: "git push failed: no route" });
+});
+
+/** A notifier that keeps what it is told and then does what `after` does, such as failing. */
+function fakeNotifier(after: () => Promise<void> = async () => {}) {
+  const told: unknown[][] = [];
+  const tell = (...message: unknown[]) => {
+    told.push(message);
+    return after();
+  };
+  const notifier: RunNotifier = {
+    started: (endAt) => tell("start", endAt),
+    givenUp: (given) => tell("given-up", given),
+    finished: (report) => tell("end", report),
+  };
+  return { notifier, told };
+}
+
+/** A night of three items: one is left for a human, one is merged and one throws. */
+const MIXED_NIGHT: Scenario = {
+  scans: [[A, B, item("c")]],
+  plays: { a: "needs-human", c: new Error("the model is down") },
+};
+
+test("the notifier is told of the start, of each item left for a human and of the end, in that order", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const seen: string[][] = [];
+  const fixture = setup(t, {
+    ...MIXED_NIGHT,
+    options: {
+      notifier: {
+        ...notifier,
+        // The last message follows the report and comes before the line that ends the log.
+        finished: (report) => {
+          seen.push(fixture.events().slice(-1), [String(fixture.calls.reports)]);
+          return notifier.finished(report);
+        },
+      },
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 3 });
+  assert.deepEqual(told, [
+    ["start", "2026-12-22T20:08:00.000Z"],
+    ["given-up", { id: "a", title: "Do a", reason: undefined }],
+    ["end", REPORT],
+  ]);
+  assert.deepEqual(seen, [["backlog.scanned"], ["1"]]);
+  assert.equal(fixture.events().at(-1), "run.finished");
+});
+
+test("the notifier is given the reason the ledger holds for an item left for a human", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const fixture = setup(t, {
+    scans: [[A]],
+    options: {
+      notifier,
+      runItem: async (work) => ({
+        status: "finished",
+        resumed: false,
+        entry: fixture.ledger.record({
+          item: work.id,
+          outcome: "needs-human",
+          reason: "time budget exceeded",
+        }),
+      }),
+    },
+  });
+
+  await fixture.supervisor.run();
+
+  assert.deepEqual(told[1], [
+    "given-up",
+    { id: "a", title: "Do a", reason: "time budget exceeded" },
+  ]);
+});
+
+test("a process that takes a run up again does not announce its start a second time", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const { supervisor } = setup(t, {
+    endsAfterMinutes: 1,
+    options: {
+      notifier,
+      resumed: true,
+      report: () => Promise.reject(new Error("the model is down")),
+    },
+  });
+
+  await supervisor.run();
+
+  // And a report that could not be written is no report to name.
+  assert.deepEqual(told, [["end", undefined]]);
+});
+
+test("a run that is stopped posts no end message", async (t) => {
+  const { notifier, told } = fakeNotifier();
+  const stop = new AbortController();
+  const { supervisor } = setup(t, {
+    scans: [[A]],
+    plays: {
+      a: () => {
+        stop.abort();
+        return "interrupted";
+      },
+    },
+    options: { notifier, stop: stop.signal },
+  });
+
+  assert.equal((await supervisor.run()).status, "stopped");
+
+  assert.deepEqual(told, [["start", "2026-12-22T20:08:00.000Z"]]);
+});
+
+test("a notifier that always fails changes nothing for the run", async (t) => {
+  const quiet = setup(t, MIXED_NIGHT);
+  const expected = await quiet.supervisor.run();
+  const outcomes = (ledger: Ledger) => ledger.entries().map((entry) => entry.outcome);
+
+  // One that throws, which the real one never does.
+  const { notifier, told } = fakeNotifier(() => Promise.reject(new Error("the webhook is down")));
+  const thrown = setup(t, { ...MIXED_NIGHT, options: { notifier } });
+
+  assert.deepEqual(await thrown.supervisor.run(), expected);
+  assert.equal(told.length, 3);
+  assert.deepEqual(outcomes(thrown.ledger), outcomes(quiet.ledger));
+  assert.deepEqual(thrown.events(), quiet.events());
+  assert.deepEqual(thrown.calls, quiet.calls);
+
+  // And the real one on a webhook that refuses every post: each is logged, none is sent again.
+  let posts = 0;
+  const down = setup(t, {
+    ...MIXED_NIGHT,
+    options: {
+      notifier: createNotifier({
+        url: "https://hooks.example/secret-token",
+        runId: "night-test",
+        counts: () => ({ merged: 1, failed: 1, "needs-human": 1 }),
+        log: (event, fields) => void down.log.append(event, fields),
+        fetch: () => {
+          posts += 1;
+          return Promise.reject(new Error("connect ECONNREFUSED"));
+        },
+      }),
+    },
+  });
+
+  assert.deepEqual(await down.supervisor.run(), expected);
+  assert.equal(posts, 3);
+  assert.deepEqual(outcomes(down.ledger), outcomes(quiet.ledger));
+  const failed = down.log.entries().filter((entry) => entry.event === "notify.failed");
+  assert.deepEqual(
+    failed.map((entry) => [entry.detail?.kind, entry.detail?.error]),
+    ["start", "given-up", "end"].map((kind) => [kind, "connect ECONNREFUSED"]),
+  );
+  assert.deepEqual(
+    down.events().filter((event) => event !== "notify.failed"),
+    quiet.events(),
+  );
+  assert.equal(down.events().at(-1), "run.finished");
 });
 
 test("a run without a publisher or a Reporter still finishes", async (t) => {
