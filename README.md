@@ -68,6 +68,7 @@ TypeScript runs directly with Node's type stripping; there is no build step.
 ```sh
 set -a; . ./.env; set +a
 npm run nightshift -- doctor    # check the machine before a shift
+npm run nightshift -- config    # print the settings in effect and which credentials are set (--json: as one JSON object)
 npm run nightshift -- scout     # print the backlog and exit
 npm run nightshift -- start     # run the supervisor until the end time
 npm run nightshift -- start --dry-run   # print the items start would take, in order, and exit
@@ -86,6 +87,8 @@ npm run nightshift -- memory prune --older-than 90   # remove the lessons older 
 `start --dry-run` scans the backlog once and prints one numbered line for each item `start` would take, in the order it would take them, with the item's source and priority. It needs the same credentials as `start`, but it only reads: no model, no Tirion, no pull request, and nothing written to the ledger or a run log.
 
 `doctor` changes nothing. It checks the Node.js version, that `git` and `tirion` are on the `PATH`, that the three credentials are set, that the GitHub token can read the target repository, that the SonarQube token can read the project, and that the target checkout is a clean git repository. It prints one line per check, `ok` or the reason, never a credential, and exits with 1 when a check fails.
+
+`config` prints the configuration in effect and changes nothing: one line per setting of `nightshift.config.json` with the defaults applied, `key = value (file)` or `key = value (default)`, in alphabetical order of the dotted keys, then one line per credential, `NAME: present` or `NAME: missing`, for the three credentials and `NOTIFY_WEBHOOK_URL`. A setting is marked `file` when the file has its key, also when it is set to its default. A value from the environment is never printed. An invalid configuration exits with 78: every problem is printed on standard error, one per line, and no setting. `config --json` prints one JSON object in both cases, with the keys `valid`, `problems`, `values` and `credentials`. It needs no credential and calls no service.
 
 `history` reads every `runs/*.jsonl` and prints one line per run, in the order of the file names: the run id, the times of its first and last log line, the hours between them, the restarts, and the items merged, failed and left for a human. `history --json` prints the same as one JSON array. A last line cut short by a kill is left out; any other line that is not JSON is an error that names the file and the line, and the command exits with 1.
 
@@ -248,7 +251,7 @@ Two supervisors on one checkout would write the same ledger, so `start` takes a 
 - **A lock left by a dead supervisor is taken over.** After a crash or a `kill -9` the next start finds no process with that pid, rewrites the lock and logs `lock.recovered` in the run log, with the pid and the start time the file had.
 - **Only the pid counts.** The start time is recorded and reported, not compared with the system, so a pid the system gave to another process counts as alive and the start is refused. If no supervisor is running, delete the file.
 - **A lock file that cannot be read is not taken over.** The start exits with code 75 and names the file: make sure no supervisor is running, delete it by hand and start again.
-- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `history`, `verify-log`, `dashboard` and `timeline` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
+- **A clean exit removes the lock**: the end time, or a stop on SIGTERM. `start --dry-run`, `status`, `report`, `scout`, `doctor`, `config`, `history`, `verify-log`, `dashboard` and `timeline` do not take it. `.nightshift/` is git-ignored, so the lock does not make the checkout dirty.
 
 ## What a night leaves behind
 

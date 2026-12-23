@@ -1084,6 +1084,118 @@ test("doctor reports every check without a credential or a configuration, and ex
   assert.equal(await main(["doctor", JSON_FLAG], folder.context), EXIT_USAGE);
 });
 
+test("config prints the settings in effect and which credentials are set, changing nothing", async (t) => {
+  const env = { ...ENV, SONARQUBE_TOKEN: " " };
+  const { context, out, err, dir, setups } = setup(t, { env, limits: { reviseRounds: 3 } });
+
+  assert.equal(await main(["config"], context), EXIT_OK);
+
+  assert.equal(out[0], "endTime = 07:00 (default)");
+  // Set in the file to its default, and left out of the file.
+  assert.ok(out.includes("limits.reviseRounds = 3 (file)"));
+  assert.ok(out.includes("limits.itemMinutes = 90 (default)"));
+  assert.ok(out.includes('sources = ["todo"] (file)'));
+  assert.ok(out.includes("target.repo = acme/app (file)"));
+  // The path as the file or its default states it, not the checkout it resolves to.
+  assert.ok(out.includes("target.path = . (default)"));
+  assert.deepEqual(out.slice(-4), [
+    "ANTHROPIC_API_KEY: present",
+    "GITHUB_TOKEN: present",
+    "SONARQUBE_TOKEN: missing",
+    "NOTIFY_WEBHOOK_URL: missing",
+  ]);
+  assert.equal(out.length, 24);
+  assert.deepEqual(err, []);
+  for (const value of [ENV.ANTHROPIC_API_KEY, ENV.GITHUB_TOKEN]) {
+    assert.equal(out.join("\n").includes(value), false);
+  }
+  // No crew, no git, no state directory, no run log.
+  assert.deepEqual(setups, []);
+  assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
+  assert.match(USAGE, /^ {2}config .*--json/m);
+});
+
+test("config --json prints one JSON object in place of the lines", async (t) => {
+  const { context, out, err, dir } = setup(t);
+
+  assert.equal(await main(["config", JSON_FLAG], context), EXIT_OK);
+
+  assert.equal(out.length, 1);
+  assert.deepEqual(err, []);
+  const report = JSON.parse(String(out[0]));
+  assert.deepEqual(Object.keys(report), ["valid", "problems", "values", "credentials"]);
+  assert.equal(report.valid, true);
+  assert.deepEqual(report.problems, []);
+  assert.deepEqual(report.values["sonar.projectKey"], { value: "acme_app", source: "file" });
+  assert.deepEqual(report.values["sonar.region"], { value: "eu", source: "default" });
+  assert.deepEqual(report.credentials, {
+    ANTHROPIC_API_KEY: "present",
+    GITHUB_TOKEN: "present",
+    SONARQUBE_TOKEN: "present",
+    NOTIFY_WEBHOOK_URL: "missing",
+  });
+  assert.deepEqual(readdirSync(dir), ["nightshift.config.json"]);
+
+  // No other flag follows the command, and nothing else does.
+  assert.equal(await main(["config", DRY_RUN_FLAG], context), EXIT_USAGE);
+  assert.equal(await main(["config", JSON_FLAG, "extra"], context), EXIT_USAGE);
+  assert.deepEqual(err, [USAGE, USAGE]);
+});
+
+test("config lists every problem of an invalid configuration and exits with 78", async (t) => {
+  const invalid = setup(t, { env: {}, noConfig: true });
+  const file = join(invalid.dir, "nightshift.config.json");
+  writeFileSync(file, JSON.stringify({ target: { repo: "acme" }, endtime: "07:00" }));
+  const problems = [
+    'config.endtime is not a known setting. Did you mean "endTime"?',
+    'target.repo must look like "owner/name"',
+    "sonar.projectKey must be a non-empty string",
+  ];
+
+  assert.equal(await main(["config"], invalid.context), EXIT_CONFIG);
+
+  assert.deepEqual(invalid.err, problems);
+  assert.deepEqual(invalid.out, [
+    "ANTHROPIC_API_KEY: missing",
+    "GITHUB_TOKEN: missing",
+    "SONARQUBE_TOKEN: missing",
+    "NOTIFY_WEBHOOK_URL: missing",
+  ]);
+
+  assert.equal(await main(["config", JSON_FLAG], invalid.context), EXIT_CONFIG);
+
+  assert.equal(invalid.err.length, problems.length);
+  assert.equal(invalid.out.length, 5);
+  const report = JSON.parse(String(invalid.out[4]));
+  assert.equal(report.valid, false);
+  assert.deepEqual(report.problems, problems);
+  assert.deepEqual(report.values, {});
+});
+
+test("config without a configuration file, or with one that is not JSON, exits with 78", async (t) => {
+  const bare = setup(t, { noConfig: true });
+
+  assert.equal(await main(["config"], bare.context), EXIT_CONFIG);
+
+  assert.equal(bare.err.length, 1);
+  assert.match(String(bare.err[0]), /nightshift\.config\.json does not exist$/);
+  assert.equal(bare.out.length, 4);
+  assert.deepEqual(readdirSync(bare.dir), []);
+
+  writeFileSync(join(bare.dir, "nightshift.config.json"), "{ nope");
+  assert.equal(await main(["config", JSON_FLAG], bare.context), EXIT_CONFIG);
+  const report = JSON.parse(String(bare.out[4]));
+  assert.equal(report.problems.length, 1);
+  assert.match(report.problems[0], /nightshift\.config\.json is not valid JSON/);
+
+  // A configuration that is there but cannot be read as a file is a failure, as for `start`.
+  const folder = setup(t, { noConfig: true });
+  mkdirSync(join(folder.dir, "nightshift.config.json"));
+  assert.equal(await main(["config"], folder.context), EXIT_FAILED);
+  assert.match(String(folder.err[0]), /^nightshift config failed: /);
+  assert.deepEqual(folder.out, []);
+});
+
 test("history lists the runs that have a log under runs/, as lines or with --json as an array", async (t) => {
   const { context, out, err, dir, setups } = setup(t, { env: {}, noConfig: true });
 

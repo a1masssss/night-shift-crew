@@ -132,6 +132,9 @@ export const DEFAULT_LIMITS: LimitsConfig = {
 
 export const DEFAULT_END_TIME = "07:00";
 
+/** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
+export const EXIT_CONFIG = 78;
+
 /** A configuration that cannot be used; `problems` lists everything wrong with it. */
 export class ConfigError extends Error {
   readonly problems: readonly string[];
@@ -268,9 +271,22 @@ function validateSourceWeights(value: unknown, problems: Problems): SourceWeight
 
 const ROOT_KEYS = ["target", "sonar", "endTime", "limits", "sources", "sourceWeights"];
 
-/** Validates parsed JSON and fills in the defaults. Throws a `ConfigError` listing every problem. */
-export function parseConfig(raw: unknown): NightshiftConfig {
-  if (!isRecord(raw)) throw new ConfigError(["the configuration must be a JSON object"]);
+/** What the validation of a configuration found. */
+export interface ConfigCheck {
+  /** Everything wrong with the configuration; empty when it can be used. */
+  readonly problems: readonly string[];
+  /** The settings with the defaults filled in; undefined when there is a problem. */
+  readonly config: NightshiftConfig | undefined;
+}
+
+/**
+ * Validates parsed JSON and fills in the defaults, without throwing: every problem is listed.
+ * These are the only rules of the configuration; `parseConfig` throws what this finds.
+ */
+export function checkConfig(raw: unknown): ConfigCheck {
+  if (!isRecord(raw)) {
+    return { problems: ["the configuration must be a JSON object"], config: undefined };
+  }
   const problems: Problems = [];
   const root = section(raw, "config", ROOT_KEYS, problems);
   const config: NightshiftConfig = {
@@ -283,18 +299,29 @@ export function parseConfig(raw: unknown): NightshiftConfig {
       ? {}
       : { sourceWeights: validateSourceWeights(root.sourceWeights, problems) }),
   };
-  if (problems.length > 0) throw new ConfigError(problems);
+  return { problems, config: problems.length > 0 ? undefined : config };
+}
+
+/** Validates parsed JSON and fills in the defaults. Throws a `ConfigError` listing every problem. */
+export function parseConfig(raw: unknown): NightshiftConfig {
+  const { problems, config } = checkConfig(raw);
+  if (config === undefined) throw new ConfigError(problems);
   return config;
 }
 
 /** Reads a file as text; tests pass a fake. */
 export type ReadTextFile = (path: string) => string;
 
-/** Loads and validates `nightshift.config.json`. */
-export function loadConfig(
+const readUtf8: ReadTextFile = (file) => readFileSync(file, "utf8");
+
+/**
+ * The JSON of `nightshift.config.json` as it was parsed, not validated yet. Throws a `ConfigError`
+ * when the file does not exist or is not JSON.
+ */
+export function readConfigFile(
   path: string = DEFAULT_CONFIG_PATH,
-  readText: ReadTextFile = (file) => readFileSync(file, "utf8"),
-): NightshiftConfig {
+  readText: ReadTextFile = readUtf8,
+): unknown {
   let text: string;
   try {
     text = readText(path);
@@ -302,13 +329,19 @@ export function loadConfig(
     if (isMissingFile(error)) throw new ConfigError([`${path} does not exist`]);
     throw error;
   }
-  let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    return JSON.parse(text);
   } catch (error) {
     throw new ConfigError([`${path} is not valid JSON: ${(error as Error).message}`]);
   }
-  return parseConfig(raw);
+}
+
+/** Loads and validates `nightshift.config.json`. */
+export function loadConfig(
+  path: string = DEFAULT_CONFIG_PATH,
+  readText: ReadTextFile = readUtf8,
+): NightshiftConfig {
+  return parseConfig(readConfigFile(path, readText));
 }
 
 /** The credentials, as `loadEnv` of `src/env.ts` reads them from the variables of `SECRET_ENV`. */

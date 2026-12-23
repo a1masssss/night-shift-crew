@@ -4,12 +4,15 @@ import { DRY_RUN_FLAG, JSON_FLAG } from "./cli-flags.ts";
 import {
   ConfigError,
   DEFAULT_CONFIG_PATH,
+  EXIT_CONFIG,
   loadConfig,
   type NightshiftConfig,
+  readConfigFile,
   type SecretName,
   type Secrets,
   type SourceName,
 } from "./config.ts";
+import { runConfigCommand } from "./config-command.ts";
 import {
   type Crew,
   type CrewSetup,
@@ -68,10 +71,8 @@ export const EXIT_USAGE = 2;
  * read. Nothing was touched, and a later start gets through once the lock is gone.
  */
 export const EXIT_LOCKED = 75;
-/** `EX_CONFIG`: the configuration or a credential is missing. A restart cannot fix that. */
-export const EXIT_CONFIG = 78;
 
-export { DRY_RUN_FLAG, JSON_FLAG };
+export { DRY_RUN_FLAG, EXIT_CONFIG, JSON_FLAG };
 
 export const USAGE = [
   "Usage: npm run nightshift -- <command>",
@@ -82,6 +83,7 @@ export const USAGE = [
   "  report  write the morning report now",
   "  scout   print the backlog and exit",
   "  doctor  check the machine before a shift, changing nothing",
+  `  config  print the settings in effect and the credentials that are set (${JSON_FLAG}: as one JSON object)`,
   `  history list the past runs, one line each (${JSON_FLAG}: as one JSON array)`,
   "  verify-log <file>  check every line of a run log against the schema",
   "  dashboard --port <n>  serve the run status on 127.0.0.1, changing nothing",
@@ -458,6 +460,21 @@ async function doctor(ctx: CliContext): Promise<number> {
   return report.exitCode;
 }
 
+/**
+ * `config`: prints every setting with its default filled in, marked by where it came from, and
+ * which credentials are set, never their values. An invalid configuration is every problem and
+ * `EXIT_CONFIG`. It only reads, and needs no credential.
+ */
+function showConfig(ctx: CliContext, flags: readonly string[]): number {
+  return runConfigCommand({
+    read: () => readConfigFile(join(ctx.cwd, DEFAULT_CONFIG_PATH)),
+    env: ctx.env,
+    json: flags.includes(JSON_FLAG),
+    out: ctx.out,
+    err: ctx.err,
+  });
+}
+
 /** `history`: lists the past runs from the logs under `runs/`. It only reads, and needs no credential. */
 function history(ctx: CliContext, flags: readonly string[]): number {
   return runHistory({
@@ -553,6 +570,7 @@ const COMMANDS = new Map<string, Command>([
   ["report", { run: report }],
   ["scout", { run: scout }],
   ["doctor", { run: doctor }],
+  ["config", { run: showConfig, flags: [JSON_FLAG] }],
   ["history", { run: history, flags: [JSON_FLAG] }],
   ["verify-log", { run: verifyLog, operands: true }],
   ["dashboard", { run: dashboard, operands: true }],
