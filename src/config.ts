@@ -19,6 +19,9 @@ export const SOURCE_NAMES = [
 
 export type SourceName = (typeof SOURCE_NAMES)[number];
 
+/** A number for each source that is added to the priority of its items; a source left out adds 0. */
+export type SourceWeights = Readonly<Partial<Record<SourceName, number>>>;
+
 export const SONAR_REGIONS = ["eu", "us"] as const;
 
 export type SonarRegion = (typeof SONAR_REGIONS)[number];
@@ -67,6 +70,12 @@ export interface NightshiftConfig {
   readonly limits: LimitsConfig;
   /** Enabled work sources. @default all of them */
   readonly sources: readonly SourceName[];
+  /**
+   * Added to the priority of each item of a source before the backlog is ordered. The lower
+   * priority runs first, so a negative weight moves a source's items earlier and a positive one
+   * later. @default no weights
+   */
+  readonly sourceWeights?: SourceWeights;
 }
 
 export const DEFAULT_LIMITS: LimitsConfig = {
@@ -199,7 +208,20 @@ function parseSources(value: unknown, problems: Problems): readonly SourceName[]
   return SOURCE_NAMES.filter((name) => value.includes(name));
 }
 
-const ROOT_KEYS = ["target", "sonar", "endTime", "limits", "sources"];
+/** The weights of `sourceWeights`, with a problem for a key that is no source or a bad value. */
+function validateSourceWeights(value: unknown, problems: Problems): SourceWeights {
+  const given = section(value, "sourceWeights", SOURCE_NAMES, problems);
+  const weights: Partial<Record<SourceName, number>> = {};
+  for (const name of SOURCE_NAMES) {
+    const weight = given[name];
+    if (weight === undefined) continue;
+    if (typeof weight === "number" && Number.isFinite(weight)) weights[name] = weight;
+    else problems.push(`sourceWeights.${name} must be a finite number`);
+  }
+  return weights;
+}
+
+const ROOT_KEYS = ["target", "sonar", "endTime", "limits", "sources", "sourceWeights"];
 
 /** Validates parsed JSON and fills in the defaults. Throws a `ConfigError` listing every problem. */
 export function parseConfig(raw: unknown): NightshiftConfig {
@@ -212,6 +234,9 @@ export function parseConfig(raw: unknown): NightshiftConfig {
     endTime: parseEndTime(root.endTime, problems),
     limits: parseLimits(root.limits, problems),
     sources: parseSources(root.sources, problems),
+    ...(root.sourceWeights === undefined
+      ? {}
+      : { sourceWeights: validateSourceWeights(root.sourceWeights, problems) }),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

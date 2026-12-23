@@ -89,6 +89,60 @@ test("a time budget that is not a positive whole number of minutes is rejected",
   }
 });
 
+test("a configuration without source weights has none", () => {
+  assert.equal(parseConfig(minimal).sourceWeights, undefined);
+  assert.equal("sourceWeights" in parseConfig(minimal), false);
+});
+
+test("empty source weights are kept as they are", () => {
+  assert.deepEqual(parseConfig({ ...minimal, sourceWeights: {} }).sourceWeights, {});
+});
+
+test("a source weight is any finite number: positive, negative, a fraction or zero", () => {
+  const sourceWeights = { sonar: 0, "github-issues": -1, todo: 0.5, dependencies: 2 };
+
+  assert.deepEqual(parseConfig({ ...minimal, sourceWeights }).sourceWeights, sourceWeights);
+});
+
+test("source weights that are not an object are rejected", () => {
+  for (const sourceWeights of [[], [1], null, "todo", 3]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, sourceWeights }),
+      ["sourceWeights must be an object"],
+      JSON.stringify(sourceWeights),
+    );
+  }
+});
+
+test("a source weight that is not a finite number is rejected by the name of its source", () => {
+  for (const weight of ["2", Number.NaN, Number.POSITIVE_INFINITY, null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, sourceWeights: { sonar: 1, todo: weight } }),
+      ["sourceWeights.todo must be a finite number"],
+      String(weight),
+    );
+  }
+});
+
+test("a source weight for a source that does not exist is rejected by its name", () => {
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights: { jira: 1, todo: 1 } }), [
+    "sourceWeights.jira is not a known setting",
+  ]);
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights: { "github-issue": 1 } }), [
+    'sourceWeights.github-issue is not a known setting. Did you mean "github-issues"?',
+  ]);
+});
+
+test("every problem of the source weights is reported at once", () => {
+  const sourceWeights = { jira: 1, todo: "high", coverage: Number.NEGATIVE_INFINITY };
+
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights }), [
+    "sourceWeights.jira is not a known setting",
+    "sourceWeights.coverage must be a finite number",
+    "sourceWeights.todo must be a finite number",
+  ]);
+});
+
 test("reports every problem at once", () => {
   const problems = problemsOf({
     target: { repo: "not-a-slug", path: "" },

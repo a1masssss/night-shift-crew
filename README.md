@@ -144,6 +144,18 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. |
 | `sources` | all | Any of `sonar`, `github-issues`, `github-ci`, `coverage`, `todo`, `dependencies`. |
+| `sourceWeights` | none | Optional. A number for each source, added to the priority of its items before the backlog is ordered. |
+
+The Scout gives every item a priority and takes the lowest number first; items of one priority stay in the order of `sources`. `sourceWeights` moves whole sources in that order: a negative weight moves a source's items earlier, a positive one later. A weight is any finite number, fractions included, and its key is one of the source names above; a source that is left out has the weight 0, and anything else is rejected when the configuration is loaded. Here GitHub issues, of priority 1, run before everything else, and `TODO` comments (priority 4) and `FIXME` comments (priority 3) run after the outdated dependencies (priority 4):
+
+```json
+{
+  "sourceWeights": {
+    "github-issues": -2,
+    "todo": 1.5
+  }
+}
+```
 
 Secrets come from the environment only and are listed in [.env.example](.env.example):
 

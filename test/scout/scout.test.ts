@@ -11,6 +11,7 @@ import {
   SCOUT_WORKFLOW_ID,
   Scout,
   sourceTool,
+  sourceWeight,
 } from "../../src/scout/scout.ts";
 import type { WorkSource } from "../../src/scout/source.ts";
 import type { RunCommand } from "../../src/worktree.ts";
@@ -138,6 +139,90 @@ test("every source can be scanned in one run, and each scan starts anew", async 
     sources.map(({ scans }) => scans.count),
     SOURCE_NAMES.map(() => 2),
   );
+});
+
+/** The backlog of a GitHub issue of priority 1 and a TODO of priority 2, with the weights given. */
+async function weightedBacklog(sourceWeights?: Parameters<typeof sourceWeight>[0]) {
+  const issues = fakeSource("github-issues", [item("github-issue-7", 1, "github-issues")]);
+  const todo = fakeSource("todo", [item("todo-x", 2)]);
+  const scout = new Scout({
+    sources: [issues.source, todo.source],
+    ...(sourceWeights ? { sourceWeights } : {}),
+  });
+  return (await scout.backlog()).items.map((found) => [found.id, found.priority]);
+}
+
+test("the weight of a source is 0 unless the weights name the source", () => {
+  const weights = { "github-issues": -1, todo: 0.5 } as const;
+
+  assert.equal(sourceWeight(weights, "github-issues"), -1);
+  assert.equal(sourceWeight(weights, "todo"), 0.5);
+  assert.equal(sourceWeight(weights, "sonar"), 0);
+  assert.equal(sourceWeight(weights, "constructor"), 0);
+  assert.equal(sourceWeight({}, "todo"), 0);
+});
+
+test("without source weights, or with empty ones, the backlog is as its sources gave it", async () => {
+  const unweighted = [
+    ["github-issue-7", 1],
+    ["todo-x", 2],
+  ];
+
+  assert.deepEqual(await weightedBacklog(), unweighted);
+  assert.deepEqual(await weightedBacklog({}), unweighted);
+});
+
+test("a positive source weight is added to the priority, so the source's items run later", async () => {
+  assert.deepEqual(await weightedBacklog({ "github-issues": 2 }), [
+    ["todo-x", 2],
+    ["github-issue-7", 3],
+  ]);
+});
+
+test("a negative source weight moves the source's items earlier", async () => {
+  assert.deepEqual(await weightedBacklog({ todo: -1.5 }), [
+    ["todo-x", 0.5],
+    ["github-issue-7", 1],
+  ]);
+});
+
+test("a source the weights do not name keeps the priority it gave its items", async () => {
+  assert.deepEqual(await weightedBacklog({ sonar: -5, todo: 3 }), [
+    ["github-issue-7", 1],
+    ["todo-x", 5],
+  ]);
+});
+
+test("items the weights make equal stay in the order of their sources", async () => {
+  assert.deepEqual(await weightedBacklog({ "github-issues": 1 }), [
+    ["github-issue-7", 2],
+    ["todo-x", 2],
+  ]);
+  assert.deepEqual(await weightedBacklog({ todo: -1 }), [
+    ["github-issue-7", 1],
+    ["todo-x", 1],
+  ]);
+});
+
+test("the weight is added once, after an item two sources found is queued once", () => {
+  const sources = [fakeSource("sonar", []).source, fakeSource("todo", []).source];
+  const step = (nodeId: string, items: readonly BacklogItem[]) => ({
+    nodeId,
+    status: "succeeded",
+    toolResult: { content: { source: nodeId, items } },
+  });
+  const output = {
+    status: "succeeded",
+    steps: [
+      step("sonar", [item("shared", 3, "sonar")]),
+      step("todo", [item("shared", 0), item("own", 2)]),
+    ],
+  };
+
+  const backlog = readScan(output, sources, { sonar: 1, todo: 1 });
+
+  assert.deepEqual(backlog.items, [item("own", 3), item("shared", 4, "sonar")]);
+  assert.deepEqual(readScan(output, sources).items, [item("own", 2), item("shared", 3, "sonar")]);
 });
 
 test("a scout without sources has an empty backlog", async () => {
@@ -275,6 +360,30 @@ test("the scout of a configuration scans every enabled source", async () => {
     ],
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
+});
+
+test("the scout of a configuration orders the backlog by its source weights", async () => {
+  const { setup } = fakeTarget();
+  const config = parseConfig({
+    target: { repo: "acme/app", path: "/repo" },
+    sonar: { projectKey: "acme_app" },
+    sourceWeights: { dependencies: -4, sonar: 0.5 },
+  });
+
+  const backlog = await createScout({ ...setup, config, sleep: async () => {} }).backlog();
+
+  assert.deepEqual(backlog.failures, []);
+  assert.deepEqual(
+    backlog.items.map((found) => [found.priority, found.source]),
+    [
+      [0, "dependencies"],
+      [1, "github-issues"],
+      [1, "github-ci"],
+      [1.5, "sonar"],
+      [3, "coverage"],
+      [3, "todo"],
+    ],
+  );
 });
 
 test("only the sources the configuration enables are made", () => {
