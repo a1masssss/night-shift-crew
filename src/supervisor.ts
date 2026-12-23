@@ -121,6 +121,11 @@ export interface SupervisorOptions {
    * they are used up no new item starts and the run closes with its report. @default 200
    */
   readonly shiftTirionRuns?: number;
+  /**
+   * Minutes before the end time from which no new item starts (`limits.lastStartMinutes`): the
+   * supervisor logs `run.winding_down` once and idles to the end. 0 turns the window off.
+   */
+  readonly lastStartMinutes: number;
   /** Fires when the process is asked to stop (SIGTERM). */
   readonly stop?: AbortSignal;
   /**
@@ -186,6 +191,20 @@ export function pendingItems(
   ledger: Pick<Ledger, "has">,
 ): BacklogItem[] {
   return backlog.items.filter((item) => !ledger.has(item.id));
+}
+
+/**
+ * True within the last `lastStartMinutes` before the end time, from the very minute they begin:
+ * an item started then would be drained before it is done. Never true for 0 minutes, which turns
+ * the window off, nor for a run without an end time.
+ */
+export function isWindingDown(
+  now: Date,
+  endAt: Date | undefined,
+  lastStartMinutes: number,
+): boolean {
+  if (endAt === undefined || lastStartMinutes <= 0) return false;
+  return now.getTime() >= endAt.getTime() - lastStartMinutes * 60_000;
 }
 
 /**
@@ -340,6 +359,10 @@ export class Supervisor {
     while (this.#open()) {
       // Straight to the end of the run: the Reporter writes the morning report from there.
       if (this.#budgetSpent()) return;
+      if (this.#windingDown()) {
+        await this.#idle();
+        continue;
+      }
       const next = await this.#next();
       if (!this.#open()) return;
       if (!next) await this.#idle();
@@ -363,6 +386,20 @@ export class Supervisor {
       });
     }
     return budget.spent;
+  }
+
+  /**
+   * True in the last minutes before the end time, when no new item is taken. Asked where the next
+   * item would be taken, never during one, and logged as `run.winding_down` once per run: a
+   * process that finds the event in the log does not write it again.
+   */
+  #windingDown(): boolean {
+    const { log, endAt, lastStartMinutes } = this.#options;
+    if (!isWindingDown(this.#now(), endAt, lastStartMinutes)) return false;
+    if (!log.entries().some((entry) => entry.event === "run.winding_down")) {
+      log.append("run.winding_down", { role: "supervisor", detail: { lastStartMinutes } });
+    }
+    return true;
   }
 
   /** Sleeps before the next scan, or the next item, and not past the end time. */

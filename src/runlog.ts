@@ -30,6 +30,8 @@ export const RUN_EVENTS = [
   "lock.recovered",
   // The Tirion runs of the shift are used up: no new item starts, and the run closes.
   "budget.exhausted",
+  // The last minutes before the end time: no new item starts, and the crew idles to the end.
+  "run.winding_down",
   // And the Reporter: a reading of the project's quality, and the morning report.
   "quality.measured",
   "report.written",

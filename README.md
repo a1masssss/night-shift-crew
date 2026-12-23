@@ -183,6 +183,7 @@ Non-secret settings are in `nightshift.config.json`:
 | `limits.gatePollSeconds` | 30 | Time between two readings of the gate. |
 | `limits.maxSupersteps` | 128 | Superstep budget of one item's workflow run. |
 | `limits.idleSleepSeconds` | 300 | Sleep before a rescan when the backlog is empty. |
+| `limits.lastStartMinutes` | 20 | Minutes before the end time from which no new item starts, since one started that late is drained and its work wasted. The item in flight finishes, `run.winding_down` is logged once and the supervisor idles until the end time. `0` turns the window off. |
 | `limits.findingsMaxChars` | 12000 | Characters of the check output or the gate findings that a revise round puts in Tirion's prompt. Longer findings keep their first and last halves around a line that says how many characters were cut, and the full text goes to `.nightshift/tirion/<item-id>/round-<n>-findings.txt`, which that line names. |
 | `limits.longFileLines` | 300 | Lines a TypeScript file under `src/` may have. The `long-files` source yields an item that asks to split a longer file along its responsibilities without changing behaviour. |
 | `limits.maxFunctionParameters` | 4 | Parameters a function or a method in a TypeScript file under `src/` may be declared with. The `too-many-parameters` source yields one item per file that asks to group the parameters of those with more into an options object, with every call site updated. |

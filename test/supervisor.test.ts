@@ -16,6 +16,7 @@ import {
   ActivityRunLog,
   FAILURE_STREAK,
   HOUSEKEEPING_INTERVAL_MS,
+  isWindingDown,
   PUBLISH_INTERVAL_MS,
   pendingItems,
   type RunItem,
@@ -99,6 +100,8 @@ function setup(t: TestContext, scenario: Scenario = {}) {
     endAt: new Date(START + (scenario.endsAfterMinutes ?? 8) * MINUTE),
     resumed: false,
     idleSleepMs: IDLE_MS,
+    // Off, so that a short run works up to its end time; the tests of the window turn it on.
+    lastStartMinutes: 0,
     now,
     timers,
     sleep: async (ms) => {
@@ -773,6 +776,200 @@ test("a shift that is given no budget has the 200 Tirion runs of the default lim
   );
 });
 
+/** The `run.winding_down` lines of a log. */
+function windingDown(log: RunLog) {
+  return log.entries().filter((line) => line.event === "run.winding_down");
+}
+
+/** The last start minutes of the tests of the window. */
+const LAST_START = 20;
+
+test("isWindingDown is true from the last start minutes before the end time on", () => {
+  const end = new Date(START + 60 * MINUTE);
+  const at = (ms: number) => new Date(START + ms);
+
+  assert.equal(isWindingDown(at(0), end, LAST_START), false);
+  assert.equal(isWindingDown(at(40 * MINUTE - 1), end, LAST_START), false);
+  assert.equal(isWindingDown(at(40 * MINUTE), end, LAST_START), true);
+  assert.equal(isWindingDown(at(50 * MINUTE), end, LAST_START), true);
+  assert.equal(isWindingDown(end, end, LAST_START), true);
+});
+
+test("isWindingDown is never true with 0 minutes or without an end time", () => {
+  const end = new Date(START + 60 * MINUTE);
+
+  assert.equal(isWindingDown(new Date(end.getTime() - 1), end, 0), false);
+  assert.equal(isWindingDown(end, end, 0), false);
+  assert.equal(isWindingDown(new Date(START), undefined, LAST_START), false);
+});
+
+test("an item is taken before the last start minutes, and none once they have begun", async (t) => {
+  const { supervisor, log, ran, sleeps, calls, events, intervals } = setup(t, {
+    // A second item is there from the fourth scan on, which the window leaves no time for.
+    scans: [[A], [A], [A], [A, B]],
+    endsAfterMinutes: 30,
+    options: { lastStartMinutes: LAST_START },
+  });
+
+  const result = await supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(ran, ["a"]);
+  // Two idle sleeps and their scans up to the window, then four sleeps in it and no scan.
+  assert.deepEqual(sleeps, Array<number>(6).fill(IDLE_MS));
+  assert.deepEqual(events(), [
+    "run.started",
+    "backlog.scanned",
+    "backlog.scanned",
+    "backlog.scanned",
+    "run.winding_down",
+    "run.finished",
+  ]);
+  const [event] = windingDown(log);
+  assert.equal(event?.role, "supervisor");
+  assert.deepEqual(event?.detail, { lastStartMinutes: LAST_START });
+  assert.equal(event?.ts, new Date(START + 10 * MINUTE).toISOString());
+  // The run ended as it always does: the Reporter, the log pushed, no timer left behind.
+  assert.deepEqual(calls, { scans: 3, reports: 1, publishes: 1 });
+  assert.equal(intervals.size, 0);
+});
+
+test("a run that starts in its last start minutes takes no item and idles to the end time", async (t) => {
+  const { supervisor, log, ledger, ran, sleeps, calls, events } = setup(t, {
+    scans: [[A, B]],
+    options: { lastStartMinutes: LAST_START },
+  });
+
+  const result = await supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(ran, []);
+  assert.deepEqual(ledger.entries(), []);
+  assert.deepEqual(events(), ["run.started", "run.winding_down", "run.finished"]);
+  assert.equal(windingDown(log).length, 1);
+  assert.deepEqual(sleeps, [IDLE_MS, 3 * MINUTE]);
+  assert.deepEqual(calls, { scans: 0, reports: 1, publishes: 1 });
+});
+
+test("the window begins exactly the last start minutes before the end time", async (t) => {
+  const options = { lastStartMinutes: LAST_START };
+  const onTheMinute = setup(t, { scans: [[A]], endsAfterMinutes: LAST_START, options });
+  const aMinuteEarly = setup(t, { scans: [[A]], endsAfterMinutes: LAST_START + 1, options });
+
+  await onTheMinute.supervisor.run();
+  await aMinuteEarly.supervisor.run();
+
+  assert.deepEqual(onTheMinute.ran, []);
+  assert.deepEqual(aMinuteEarly.ran, ["a"]);
+  assert.equal(windingDown(onTheMinute.log).length, 1);
+  assert.equal(windingDown(aMinuteEarly.log).length, 1);
+});
+
+test("the item in flight when the window begins is not stopped, and no other follows it", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    endsAfterMinutes: 30,
+    options: { lastStartMinutes: LAST_START },
+    plays: {
+      a: (drain) => {
+        // The window begins ten minutes in, while the item is worked on.
+        fixture.advance(12 * MINUTE);
+        return drain.aborted ? "interrupted" : "merged";
+      },
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["a"]);
+  assert.equal(fixture.ledger.get("a")?.outcome, "merged");
+  assert.equal(fixture.ledger.has("b"), false);
+  assert.deepEqual(fixture.events(), [
+    "run.started",
+    "backlog.scanned",
+    "run.winding_down",
+    "run.finished",
+  ]);
+  assert.deepEqual(fixture.sleeps, [IDLE_MS, IDLE_MS, IDLE_MS, 3 * MINUTE]);
+});
+
+test("with 0 last start minutes an item is taken right up to the end time", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { lastStartMinutes: 0 },
+    plays: {
+      a: () => {
+        // A millisecond is left of the run.
+        fixture.advance(8 * MINUTE - 1);
+        return "merged";
+      },
+    },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 2 });
+  assert.deepEqual(fixture.ran, ["a", "b"]);
+  assert.deepEqual(windingDown(fixture.log), []);
+  assert.deepEqual(fixture.sleeps, [1]);
+  assert.equal(fixture.events().at(-1), "run.finished");
+});
+
+test("a restart in the window finishes the item in flight and does not log run.winding_down again", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { lastStartMinutes: LAST_START, resumed: true },
+  });
+  saveCheckpoint(fixture.checkpoints, "b", itemToJson(B));
+  fixture.log.append("run.winding_down", {
+    role: "supervisor",
+    detail: { lastStartMinutes: LAST_START },
+  });
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 1 });
+  assert.deepEqual(fixture.ran, ["b"]);
+  assert.deepEqual(fixture.events(), ["run.winding_down", "run.resumed", "run.finished"]);
+  assert.equal(fixture.calls.scans, 0);
+});
+
+test("a shift out of Tirion runs closes at once in the window too, as it does before it", async (t) => {
+  const fixture = setup(t, {
+    scans: [[A, B]],
+    options: { lastStartMinutes: LAST_START, shiftTirionRuns: BUDGET },
+  });
+  logTirionRuns(fixture.log, BUDGET);
+
+  const result = await fixture.supervisor.run();
+
+  assert.deepEqual(result, { status: "finished", items: 0 });
+  assert.deepEqual(fixture.events().slice(BUDGET), [
+    "run.started",
+    "budget.exhausted",
+    "run.finished",
+  ]);
+  assert.deepEqual(fixture.sleeps, []);
+});
+
+test("a stop in the window ends its sleep and leaves the run to the next start", async (t) => {
+  const stop = new AbortController();
+  const { supervisor, ran, calls, events } = setup(t, {
+    scans: [[A]],
+    options: {
+      lastStartMinutes: LAST_START,
+      stop: stop.signal,
+      sleep: async () => stop.abort(),
+    },
+  });
+
+  assert.deepEqual(await supervisor.run(), { status: "stopped", items: 0 });
+  assert.deepEqual(ran, []);
+  assert.deepEqual(events(), ["run.started", "run.winding_down"]);
+  assert.equal(calls.reports, 0);
+});
+
 test("the run log is pushed every 30 minutes, one push at a time, and at the end", async (t) => {
   let release = () => {};
   const published: string[] = [];
@@ -1006,6 +1203,7 @@ test("a run without a publisher or a Reporter still finishes", async (t) => {
     endAt: new Date(START),
     resumed: false,
     idleSleepMs: IDLE_MS,
+    lastStartMinutes: DEFAULT_LIMITS.lastStartMinutes,
     now,
     timers: manualTimers().timers,
   });

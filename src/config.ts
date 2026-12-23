@@ -72,6 +72,11 @@ export interface LimitsConfig {
   /** Sleep before a rescan when the backlog is empty. */
   readonly idleSleepSeconds: number;
   /**
+   * Minutes before the end time from which no new item starts: one started that late is drained
+   * and its work wasted. 0 turns the window off.
+   */
+  readonly lastStartMinutes: number;
+  /**
    * Characters of the findings a revise round puts in the Coder's prompt. Longer findings keep
    * their head and their tail, and the full text goes to a file the prompt names.
    */
@@ -112,6 +117,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   gatePollSeconds: 30,
   maxSupersteps: 128,
   idleSleepSeconds: 300,
+  lastStartMinutes: 20,
   findingsMaxChars: 12000,
   longFileLines: 300,
   maxFunctionParameters: 4,
@@ -208,10 +214,14 @@ function parseEndTime(value: unknown, problems: Problems): string {
   return DEFAULT_END_TIME;
 }
 
+/** The limits that 0 turns off. Every other limit is at least 1. */
+const MAY_BE_ZERO: readonly (keyof LimitsConfig)[] = ["lastStartMinutes"];
+
 function parseLimit(value: unknown, key: keyof LimitsConfig, problems: Problems): number {
   if (value === undefined) return DEFAULT_LIMITS[key];
-  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
-  problems.push(`limits.${key} must be a positive integer`);
+  const least = MAY_BE_ZERO.includes(key) ? 0 : 1;
+  if (typeof value === "number" && Number.isInteger(value) && value >= least) return value;
+  problems.push(`limits.${key} must be a ${least === 0 ? "non-negative" : "positive"} integer`);
   return DEFAULT_LIMITS[key];
 }
 
