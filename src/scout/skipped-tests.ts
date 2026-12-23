@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import type { BacklogItem } from "../item.ts";
 import { DEPENDENCIES_DIR } from "../worktree.ts";
+import { DISK_FILES, filesBelow, type RepoFiles } from "./repo-files.ts";
 import { oneLine, type WorkSource } from "./source.ts";
 
 export const SKIPPED_TESTS_SOURCE = "skipped-tests";
@@ -179,27 +179,6 @@ export function skippedTestsItem(found: SkippedTestFile): BacklogItem {
   };
 }
 
-/** One entry of a directory. A symbolic link is neither a file nor a directory. */
-export interface DirEntry {
-  readonly name: string;
-  isFile(): boolean;
-  isDirectory(): boolean;
-}
-
-/** What the source reads the checkout with; tests pass a fake. */
-export interface RepoFiles {
-  /** The entries of a directory. */
-  list(dir: string): Promise<readonly DirEntry[]>;
-  /** The text of a file. */
-  read(path: string): Promise<string>;
-}
-
-/** The checkout on disk. */
-export const DISK_FILES: RepoFiles = {
-  list: (dir) => readdir(dir, { withFileTypes: true }),
-  read: (path) => readFile(path, "utf8"),
-};
-
 export const DEFAULT_SKIPPED_TESTS_LIMIT = 50;
 
 /** Git's own directory: what it holds is no file of the repository. */
@@ -221,25 +200,11 @@ export interface SkippedTestsSourceOptions {
  * symbolic link is not followed, and `node_modules` at any depth, git's directory and the
  * worktrees directory are not entered.
  */
-async function testFiles(root: string, worktreesDir: string, files: RepoFiles): Promise<string[]> {
-  const found: string[] = [];
-  const pending = [root];
-  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
-    for (const entry of await files.list(dir)) {
-      const path = join(dir, entry.name);
-      if (entry.isFile() && isTestFile(entry.name)) {
-        found.push(relative(root, path).split(sep).join("/"));
-      } else if (
-        entry.isDirectory() &&
-        entry.name !== DEPENDENCIES_DIR &&
-        entry.name !== GIT_DIR &&
-        path !== worktreesDir
-      ) {
-        pending.push(path);
-      }
-    }
-  }
-  return found.sort((a, b) => (a < b ? -1 : 1));
+function testFiles(root: string, worktreesDir: string, files: RepoFiles): Promise<string[]> {
+  return filesBelow(root, root, files, {
+    yields: isTestFile,
+    enters: (name, path) => name !== DEPENDENCIES_DIR && name !== GIT_DIR && path !== worktreesDir,
+  });
 }
 
 /** The test files with tests marked skip or todo, one item for each file. */

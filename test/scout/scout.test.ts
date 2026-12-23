@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parseConfig, SOURCE_NAMES, type SourceName } from "../../src/config.ts";
 import type { BacklogItem } from "../../src/item.ts";
+import type { DirEntry, RepoFiles } from "../../src/scout/repo-files.ts";
 import {
   createScout,
   createSources,
@@ -15,7 +16,6 @@ import {
   sourceTool,
   sourceWeight,
 } from "../../src/scout/scout.ts";
-import type { DirEntry, RepoFiles } from "../../src/scout/skipped-tests.ts";
 import type { WorkSource } from "../../src/scout/source.ts";
 import type { RunCommand } from "../../src/worktree.ts";
 import { fakeFetch } from "../helpers.ts";
