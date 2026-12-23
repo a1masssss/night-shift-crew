@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import type { Env, SECRET_ENV } from "./env.ts";
+import { dirname, resolve } from "node:path";
+import { type Env, type EnvSource, pickEnv, type SECRET_ENV } from "./env.ts";
 import { isMissingFile, isRecord } from "./jsonl.ts";
 import { closestKey } from "./suggest.ts";
 
@@ -9,7 +10,7 @@ export const DEFAULT_CONFIG_PATH = "nightshift.config.json";
 export const STATE_DIR = ".nightshift";
 
 // The environment is read in `src/env.ts` only; what it names is still exported from here.
-export { DEFAULT_OMEGA_MODEL, SECRET_ENV } from "./env.ts";
+export { CONFIG_ENV, DEFAULT_OMEGA_MODEL, SECRET_ENV } from "./env.ts";
 
 /** The work sources Scout can collect from. */
 export const SOURCE_NAMES = [
@@ -37,7 +38,10 @@ export type SonarRegion = (typeof SONAR_REGIONS)[number];
 export interface TargetConfig {
   /** The GitHub repository the crew works on, as `owner/name`. */
   readonly repo: string;
-  /** Path of its local checkout. @default "." */
+  /**
+   * Path of its local checkout. `loadConfig` gives it as an absolute path: a relative one is in the
+   * directory of the configuration file. @default "."
+   */
   readonly path: string;
 }
 
@@ -336,12 +340,34 @@ export function readConfigFile(
   }
 }
 
-/** Loads and validates `nightshift.config.json`. */
+/**
+ * The configuration file a command reads, as an absolute path: the one `--config` names, else the
+ * one `NIGHTSHIFT_CONFIG` names, else `nightshift.config.json`. A relative one is in `cwd`, and a
+ * variable that is unset or blank names none.
+ */
+export function resolveConfigPath(flag: string | undefined, env: EnvSource, cwd: string): string {
+  return resolve(cwd, flag ?? pickEnv(env, ["configPath"]).configPath ?? DEFAULT_CONFIG_PATH);
+}
+
+/**
+ * The target checkout as an absolute path: a relative `target.path` is in `configDir`, the
+ * directory of the configuration file that states it, and an absolute one is kept.
+ */
+export function resolveTargetPath(configDir: string, path: string): string {
+  return resolve(configDir, path);
+}
+
+/**
+ * Loads and validates the configuration file at `path`, and gives the target checkout as an
+ * absolute path, resolved against the directory of that file.
+ */
 export function loadConfig(
   path: string = DEFAULT_CONFIG_PATH,
   readText: ReadTextFile = readUtf8,
 ): NightshiftConfig {
-  return parseConfig(readConfigFile(path, readText));
+  const config = parseConfig(readConfigFile(path, readText));
+  const target = { ...config.target, path: resolveTargetPath(dirname(path), config.target.path) };
+  return { ...config, target };
 }
 
 /** The credentials, as `loadEnv` of `src/env.ts` reads them from the variables of `SECRET_ENV`. */

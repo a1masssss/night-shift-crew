@@ -1,13 +1,15 @@
 import { join, relative, resolve } from "node:path";
 import { CheckpointStore } from "./checkpoint.ts";
-import { DRY_RUN_FLAG, JSON_FLAG } from "./cli-flags.ts";
+import { CONFIG_FLAG, DRY_RUN_FLAG, JSON_FLAG, splitConfigFlag } from "./cli-flags.ts";
 import {
+  CONFIG_ENV,
   ConfigError,
   DEFAULT_CONFIG_PATH,
   EXIT_CONFIG,
   loadConfig,
   type NightshiftConfig,
   readConfigFile,
+  resolveConfigPath,
   type SecretName,
   type Secrets,
   type SourceName,
@@ -72,10 +74,10 @@ export const EXIT_USAGE = 2;
  */
 export const EXIT_LOCKED = 75;
 
-export { DRY_RUN_FLAG, EXIT_CONFIG, JSON_FLAG };
+export { CONFIG_FLAG, DRY_RUN_FLAG, EXIT_CONFIG, JSON_FLAG };
 
 export const USAGE = [
-  "Usage: npm run nightshift -- <command>",
+  `Usage: npm run nightshift -- <command> [${CONFIG_FLAG} <path>]`,
   "",
   "Commands:",
   `  start   run the supervisor until the end time (${DRY_RUN_FLAG}: print what it would take)`,
@@ -90,11 +92,17 @@ export const USAGE = [
   `  timeline <run-log> ${OUT_FLAG} <file.html>  write a run log as one HTML timeline page`,
   `  memory list [${TAG_FLAG} <t>] [${JSON_FLAG}]  list the lessons the crew keeps, oldest first`,
   `  memory prune ${OLDER_THAN_FLAG} <days> [${DRY_RUN_FLAG}]  remove the lessons older than that`,
+  "",
+  "Options:",
+  `  ${CONFIG_FLAG} <path>  the configuration file, for every command (default: ${CONFIG_ENV}, then ./${DEFAULT_CONFIG_PATH})`,
 ].join("\n");
 
 /** What a command acts through: the process in production, fakes in tests. */
 export interface CliContext {
-  /** The crew's checkout: `nightshift.config.json`, `.nightshift/` and `runs/` are in it. */
+  /**
+   * The crew's checkout: `.nightshift/` and `runs/` are in it, and so is `nightshift.config.json`
+   * unless `--config` or `NIGHTSHIFT_CONFIG` names another file.
+   */
   readonly cwd: string;
   /** The environment as the process holds it; a command reads it through `src/env.ts`. */
   readonly env: EnvSource;
@@ -125,14 +133,17 @@ export interface CliContext {
   readonly timers?: IntervalTimers;
 }
 
-function stateDirOf(ctx: CliContext): string {
-  return join(ctx.cwd, STATE_DIR);
+/** What a command runs with: the context of `main`, and the configuration file of its line. */
+interface CommandContext extends CliContext {
+  /**
+   * The configuration file as an absolute path: the one `--config` names, else the one of
+   * `NIGHTSHIFT_CONFIG`, else `nightshift.config.json` in the checkout.
+   */
+  readonly configPath: string;
 }
 
-/** The configuration, with the target checkout as an absolute path. */
-function crewConfig(ctx: CliContext): NightshiftConfig {
-  const config = loadConfig(join(ctx.cwd, DEFAULT_CONFIG_PATH));
-  return { ...config, target: { ...config.target, path: resolve(ctx.cwd, config.target.path) } };
+function stateDirOf(ctx: CliContext): string {
+  return join(ctx.cwd, STATE_DIR);
 }
 
 function runnerFor(ctx: CliContext, root: string): RunCommand {
@@ -147,8 +158,8 @@ interface Staff {
 }
 
 /** The configuration first: without one, that is the error, whatever the environment holds. */
-function staffOf(ctx: CliContext): Staff {
-  return { config: crewConfig(ctx), env: loadEnv(ctx.env) };
+function staffOf(ctx: CommandContext): Staff {
+  return { config: loadConfig(ctx.configPath), env: loadEnv(ctx.env) };
 }
 
 interface Shift extends Staff {
@@ -346,7 +357,7 @@ async function runShifts(
  * `EXIT_LOCKED`. The lock is removed when the shifts end as they should, at the end time or on a
  * request to stop; a process that crashes or is killed leaves it, and the next start takes it over.
  */
-async function start(ctx: CliContext, flags: readonly string[]): Promise<number> {
+async function start(ctx: CommandContext, flags: readonly string[]): Promise<number> {
   const staff = staffOf(ctx);
   if (flags.includes(DRY_RUN_FLAG)) return startDryRun(ctx, staff);
   const lock = lockOf(ctx);
@@ -387,7 +398,7 @@ function status(ctx: CliContext, flags: readonly string[]): number {
  * `report`: writes the morning report of the run on disk now, finished or not, and commits and
  * pushes it. The run log belongs to the supervisor: a report asked for by hand logs nothing.
  */
-async function report(ctx: CliContext): Promise<number> {
+async function report(ctx: CommandContext): Promise<number> {
   const run = new RunStateStore(statePaths(stateDirOf(ctx)).run).load();
   if (!run) {
     ctx.err("No run yet: there is nothing to report.");
@@ -411,8 +422,8 @@ const SOURCE_SECRETS: Partial<Record<SourceName, SecretName>> = {
 };
 
 /** `scout`: prints the backlog, the most urgent item first, and says which items are done. */
-async function scout(ctx: CliContext): Promise<number> {
-  const config = crewConfig(ctx);
+async function scout(ctx: CommandContext): Promise<number> {
+  const config = loadConfig(ctx.configPath);
   const needed = [...new Set(config.sources.flatMap((source) => SOURCE_SECRETS[source] ?? []))];
   // Only the credentials of the enabled sources are asked for, each of them once.
   const found: Partial<Secrets> = pickEnv(ctx.env, needed);
@@ -434,11 +445,12 @@ async function scout(ctx: CliContext): Promise<number> {
 }
 
 /** The configuration, or undefined with the reason on standard error when it cannot be used. */
-function usableConfig(ctx: CliContext): NightshiftConfig | undefined {
+function usableConfig(ctx: CommandContext): NightshiftConfig | undefined {
   try {
-    return crewConfig(ctx);
+    return loadConfig(ctx.configPath);
   } catch (error) {
-    const unreadable = `${DEFAULT_CONFIG_PATH} cannot be read`;
+    // Named from the checkout: `nightshift.config.json` for the default file.
+    const unreadable = `${relative(ctx.cwd, ctx.configPath)} cannot be read`;
     ctx.err(error instanceof ConfigError ? error.message : unreadable);
     return undefined;
   }
@@ -448,7 +460,7 @@ function usableConfig(ctx: CliContext): NightshiftConfig | undefined {
  * `doctor`: checks the machine before a shift and prints one line per check. It only reads, and
  * a missing credential or an unusable configuration is a failed check, not a reason to stop.
  */
-async function doctor(ctx: CliContext): Promise<number> {
+async function doctor(ctx: CommandContext): Promise<number> {
   const report = await runDoctor({
     ...localMachine(),
     ...ctx.machine,
@@ -465,9 +477,9 @@ async function doctor(ctx: CliContext): Promise<number> {
  * which credentials are set, never their values. An invalid configuration is every problem and
  * `EXIT_CONFIG`. It only reads, and needs no credential.
  */
-function showConfig(ctx: CliContext, flags: readonly string[]): number {
+function showConfig(ctx: CommandContext, flags: readonly string[]): number {
   return runConfigCommand({
-    read: () => readConfigFile(join(ctx.cwd, DEFAULT_CONFIG_PATH)),
+    read: () => readConfigFile(ctx.configPath),
     env: ctx.env,
     json: flags.includes(JSON_FLAG),
     out: ctx.out,
@@ -553,7 +565,7 @@ function memory(ctx: CliContext, args: readonly string[]): Promise<number> {
 
 /** A command and what may follow its name. */
 interface Command {
-  readonly run: (ctx: CliContext, args: readonly string[]) => number | Promise<number>;
+  readonly run: (ctx: CommandContext, args: readonly string[]) => number | Promise<number>;
   /** The flags that may follow. @default none */
   readonly flags?: readonly string[];
   /** True for a command that takes arguments of its own, such as a file, and checks them itself. */
@@ -580,17 +592,27 @@ const COMMANDS = new Map<string, Command>([
 
 const HELP = ["help", "--help", "-h"];
 
-/** Runs one `nightshift` command and returns the exit code of the process. */
+/** Prints the usage: what was asked for on standard output, or the answer to a line that is wrong. */
+function usage(ctx: CliContext, asked: boolean): number {
+  (asked ? ctx.out : ctx.err)(USAGE);
+  return asked ? EXIT_OK : EXIT_USAGE;
+}
+
+/**
+ * Runs one `nightshift` command and returns the exit code of the process. `--config <path>` is
+ * taken out of the line here, once, so every command has it and none parses it.
+ */
 export async function main(argv: readonly string[], ctx: CliContext): Promise<number> {
-  const [command = "", ...rest] = argv;
+  const line = splitConfigFlag(argv);
+  if (!line) return usage(ctx, false);
+  const [command = "", ...rest] = line.args;
   const chosen = COMMANDS.get(command);
   if (!chosen || !accepts(chosen, rest)) {
-    const help = HELP.includes(command) && rest.length === 0;
-    (help ? ctx.out : ctx.err)(USAGE);
-    return help ? EXIT_OK : EXIT_USAGE;
+    return usage(ctx, HELP.includes(command) && rest.length === 0);
   }
   try {
-    return await chosen.run(ctx, rest);
+    const configPath = resolveConfigPath(line.path, ctx.env, ctx.cwd);
+    return await chosen.run({ ...ctx, configPath }, rest);
   } catch (error) {
     if (error instanceof ConfigError || error instanceof EnvError) {
       ctx.err(error.message);
