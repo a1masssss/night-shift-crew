@@ -27,6 +27,7 @@ import { coverageSource } from "./coverage.ts";
 import { dependenciesSource } from "./dependencies.ts";
 import { githubCiSource } from "./github-ci.ts";
 import { githubIssuesSource } from "./github-issues.ts";
+import { longFilesSource } from "./long-files.ts";
 import type { RepoFiles } from "./repo-files.ts";
 import { skippedTestsSource } from "./skipped-tests.ts";
 import { sonarSource } from "./sonar.ts";
@@ -221,7 +222,7 @@ export interface ScoutSetup {
   readonly sleep?: Sleep;
   /** Reads the coverage report; tests pass a fake. */
   readonly readText?: ReadTextFile;
-  /** Lists the checkout and reads its test files; tests pass a fake. */
+  /** Lists the checkout and reads its test and source files; tests pass a fake. */
   readonly files?: RepoFiles;
 }
 
@@ -267,6 +268,12 @@ const SOURCE_BUILDERS: Record<SourceName, (setup: ScoutSetup) => WorkSource> = {
     }),
   dependencies: (setup) =>
     dependenciesSource({ repoPath: setup.config.target.path, run: setup.run }),
+  "long-files": (setup) =>
+    longFilesSource({
+      repoPath: setup.config.target.path,
+      maxLines: setup.config.limits.longFileLines,
+      ...(setup.files ? { files: setup.files } : {}),
+    }),
 };
 
 /** The enabled sources of the configured target repository, in the order of the configuration. */

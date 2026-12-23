@@ -32,6 +32,7 @@ Each source yields items `{ id, source, title, detail, priority }` with a stable
 5. `TODO` and `FIXME` comments.
 6. Tests marked skip or todo (`test.skip`, `it.skip`, `test.todo`, and `test` or `it` with `{ skip: true }`) in the test files (`*.test.*` and `*.spec.*`), one item per file that lists the test names. `node_modules` and the crew's worktrees directory are not scanned. The id is the file's path.
 7. Outdated dependencies (`npm outdated --json`), patch and minor only.
+8. Files that are too long: the TypeScript files (`*.ts`, not `*.d.ts`) below `src/` with more than `limits.longFileLines` lines (default 300; every line counts, a file of exactly that many lines is not one), one item per file that asks to split it along its responsibilities without changing behaviour. The id is the file's path.
 
 Sources are pluggable: one file per source under `src/scout/`, a common interface, each unit-tested with a fake.
 

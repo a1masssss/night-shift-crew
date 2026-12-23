@@ -277,11 +277,18 @@ const TODO_TEST = readFileSync(
   "utf8",
 );
 
-/** The checkout's files: one test file, and a copy of it in a worktree of the crew. */
+/** A source file one line longer than a file may be by default. */
+const LONG_FILE = "export {};\n".repeat(301);
+
+/**
+ * The checkout's files: one test file, a copy of it in a worktree of the crew, and one source
+ * file that is too long.
+ */
 function fakeFiles() {
   const repo = resolve("/repo");
   const tree: Record<string, DirEntry[]> = {
-    [repo]: [dir("test"), dir(".nightshift")],
+    [repo]: [dir("test"), dir(".nightshift"), dir("src")],
+    [join(repo, "src")]: [file("list.ts")],
     [join(repo, "test")]: [file("list.test.ts")],
     [join(repo, ".nightshift")]: [dir("worktrees")],
     [join(repo, ".nightshift", "worktrees")]: [file("list.test.ts")],
@@ -291,14 +298,14 @@ function fakeFiles() {
     list: async (path) => tree[path] ?? [],
     read: async (path) => {
       read.push(path);
-      return TODO_TEST;
+      return path.endsWith(".test.ts") ? TODO_TEST : LONG_FILE;
     },
   };
   return { files, read };
 }
 
 /**
- * The target repository as the seven sources see it: two APIs, two programs, a report and the
+ * The target repository as the eight sources see it: two APIs, two programs, a report and the
  * files of the checkout.
  */
 function fakeTarget() {
@@ -383,9 +390,10 @@ test("the scout of a configuration scans every enabled source", async () => {
       [3, "todo", "FIXME in src/list.ts: off by one"],
       [3, "skipped-tests", "Enable 1 test marked skip or todo in test/list.test.ts"],
       [4, "dependencies", "Update left from 1.2.3 to 1.2.4"],
+      [4, "long-files", "Split src/list.ts along its responsibilities"],
     ],
   );
-  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 7);
+  assert.equal(new Set(backlog.items.map((found) => found.id)).size, 8);
   assert.match(
     String(backlog.items.find((found) => found.id === "github-ci-5-abc123")?.detail),
     /Failed jobs: test$/,
@@ -403,7 +411,10 @@ test("the scout of a configuration scans every enabled source", async () => {
   );
   assert.deepEqual(commands, ["git grep /repo", "npm outdated /repo"]);
   // The copy in the crew's worktrees directory is not read.
-  assert.deepEqual(read, [join(resolve("/repo"), "test", "list.test.ts")]);
+  assert.deepEqual(read, [
+    join(resolve("/repo"), "test", "list.test.ts"),
+    join(resolve("/repo"), "src", "list.ts"),
+  ]);
 });
 
 test("the scout of a configuration orders the backlog by its source weights", async () => {
@@ -427,8 +438,23 @@ test("the scout of a configuration orders the backlog by its source weights", as
       [3, "coverage"],
       [3, "todo"],
       [3, "skipped-tests"],
+      [4, "long-files"],
     ],
   );
+});
+
+test("the long-files source of a configuration takes its limit from the limits", async () => {
+  const { setup } = fakeTarget();
+  const scan = async (longFileLines: number) => {
+    const config = { ...CONFIG, limits: { ...CONFIG.limits, longFileLines } };
+    const [source] = createSources({ ...setup, config: { ...config, sources: ["long-files"] } });
+    return (await source?.collect())?.map((found) => found.detail.split("\n")[0]);
+  };
+
+  assert.deepEqual(await scan(301), []);
+  assert.deepEqual(await scan(120), [
+    "src/list.ts has 301 lines, more than the 120 a source file may have.",
+  ]);
 });
 
 test("only the sources the configuration enables are made", () => {

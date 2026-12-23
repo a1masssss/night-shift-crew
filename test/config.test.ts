@@ -109,6 +109,46 @@ test("a findings cap that is not a positive whole number of characters is reject
   }
 });
 
+test("the long files are a source, the last one, on unless the sources say otherwise", () => {
+  assert.deepEqual(SOURCE_NAMES, [
+    "sonar",
+    "github-issues",
+    "github-ci",
+    "coverage",
+    "todo",
+    "skipped-tests",
+    "dependencies",
+    "long-files",
+  ]);
+  assert.ok(parseConfig(minimal).sources.includes("long-files"));
+  assert.deepEqual(parseConfig({ ...minimal, sources: ["long-files"] }).sources, ["long-files"]);
+  assert.deepEqual(parseConfig({ ...minimal, sources: ["long-files", "todo"] }).sources, [
+    "todo",
+    "long-files",
+  ]);
+  assert.deepEqual(parseConfig({ ...minimal, sources: ["todo"] }).sources, ["todo"]);
+  assert.deepEqual(problemsOf({ ...minimal, sourceWeights: { "long-files": 1 } }), []);
+});
+
+test("a file may have 300 lines unless the limits say otherwise", () => {
+  assert.equal(DEFAULT_LIMITS.longFileLines, 300);
+  assert.equal(parseConfig(minimal).limits.longFileLines, 300);
+  assert.equal(parseConfig({ ...minimal, limits: {} }).limits.longFileLines, 300);
+  const custom = parseConfig({ ...minimal, limits: { longFileLines: 120 } });
+  assert.equal(custom.limits.longFileLines, 120);
+  assert.deepEqual(custom.limits, { ...DEFAULT_LIMITS, longFileLines: 120 });
+});
+
+test("a line limit that is not a positive whole number of lines is rejected", () => {
+  for (const longFileLines of [0, -300, 1.5, "300", "many", null, true]) {
+    assert.deepEqual(
+      problemsOf({ ...minimal, limits: { longFileLines } }),
+      ["limits.longFileLines must be a positive integer"],
+      JSON.stringify(longFileLines),
+    );
+  }
+});
+
 test("a configuration without source weights has none", () => {
   assert.equal(parseConfig(minimal).sourceWeights, undefined);
   assert.equal("sourceWeights" in parseConfig(minimal), false);
@@ -182,7 +222,7 @@ test("reports every problem at once", () => {
     "limits.reviseRounds must be a positive integer",
     "limits.gatePollSeconds must be a positive integer",
     "limits.maxSupersteps must be a positive integer",
-    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies',
+    'sources: "jira" is not one of sonar, github-issues, github-ci, coverage, todo, skipped-tests, dependencies, long-files',
   ]);
 });
 
