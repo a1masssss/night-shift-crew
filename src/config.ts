@@ -72,6 +72,11 @@ export interface LimitsConfig {
   /** How long the gate step waits for SonarQube and the GitHub checks. */
   readonly gateTimeoutMinutes: number;
   readonly gatePollSeconds: number;
+  /**
+   * Percent of the lines a pull request changes that its tests must run for the gate to be green,
+   * measured on the changed lines the coverage report instruments. 0 asks for nothing.
+   */
+  readonly changedLinesCoverage: number;
   /** Superstep budget of one item's workflow run; Omega's default is 64. */
   readonly maxSupersteps: number;
   /** Sleep before a rescan when the backlog is empty; doubled after each further empty scan. */
@@ -125,6 +130,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   shiftTirionRuns: 200,
   gateTimeoutMinutes: 30,
   gatePollSeconds: 30,
+  changedLinesCoverage: 80,
   maxSupersteps: 128,
   idleSleepSeconds: 300,
   idleSleepMaxSeconds: 1800,
@@ -225,11 +231,21 @@ function parseEndTime(value: unknown, problems: Problems): string {
   return DEFAULT_END_TIME;
 }
 
-/** The limits that 0 turns off. Every other limit is at least 1. */
+/** The whole-number limits that 0 turns off. Every other one of them is at least 1. */
 const MAY_BE_ZERO: readonly (keyof LimitsConfig)[] = ["lastStartMinutes"];
+
+/** The limits that are a share in percent: any number from 0 to 100, a fraction included. */
+const PERCENT: readonly (keyof LimitsConfig)[] = ["changedLinesCoverage"];
+
+function parsePercent(value: unknown, key: keyof LimitsConfig, problems: Problems): number {
+  if (typeof value === "number" && value >= 0 && value <= 100) return value;
+  problems.push(`limits.${key} must be a number from 0 to 100`);
+  return DEFAULT_LIMITS[key];
+}
 
 function parseLimit(value: unknown, key: keyof LimitsConfig, problems: Problems): number {
   if (value === undefined) return DEFAULT_LIMITS[key];
+  if (PERCENT.includes(key)) return parsePercent(value, key, problems);
   const least = MAY_BE_ZERO.includes(key) ? 0 : 1;
   if (typeof value === "number" && Number.isInteger(value) && value >= least) return value;
   problems.push(`limits.${key} must be a ${least === 0 ? "non-negative" : "positive"} integer`);

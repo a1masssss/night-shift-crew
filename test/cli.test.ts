@@ -1140,7 +1140,7 @@ test("config prints the settings in effect and which credentials are set, changi
     "SONARQUBE_TOKEN: missing",
     "NOTIFY_WEBHOOK_URL: missing",
   ]);
-  assert.equal(out.length, 24);
+  assert.equal(out.length, 25);
   assert.deepEqual(err, []);
   for (const value of [ENV.ANTHROPIC_API_KEY, ENV.GITHUB_TOKEN]) {
     assert.equal(out.join("\n").includes(value), false);

@@ -17,6 +17,7 @@
     "shiftTirionRuns": 200,
     "gateTimeoutMinutes": 30,
     "gatePollSeconds": 30,
+    "changedLinesCoverage": 80,
     "maxSupersteps": 128,
     "idleSleepSeconds": 300,
     "idleSleepMaxSeconds": 1800,

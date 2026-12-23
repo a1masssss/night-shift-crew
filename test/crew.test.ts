@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CHANGED_LINES_DIFF } from "../src/changed-coverage.ts";
 import { DEFAULT_OMEGA_MODEL, parseConfig } from "../src/config.ts";
 import {
   createCrew,
@@ -115,11 +116,19 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
       return { exitCode: 0, stdout: ready, stderr: "" };
     },
   });
+  // The report the local checks leave in the worktree: without it the gate is not green.
+  const worktree = join(repo, ".nightshift", "worktrees", "todo-1");
+  mkdirSync(join(worktree, "coverage"), { recursive: true });
+  writeFileSync(
+    join(worktree, "coverage", "lcov.info"),
+    "SF:src/list.ts\nDA:12,1\nend_of_record\n",
+  );
 
   const result = await crew.runItem(ITEM, new AbortController().signal);
 
   assert.equal(result.status, "finished");
   assert.equal(result.entry?.outcome, "merged");
+  assert.equal(result.entry?.reviseRounds, 0);
   assert.equal(result.entry?.pr, URL);
   assert.deepEqual(crew.ledger.entries(), [result.entry]);
   assert.equal(crew.ledger.path, join(stateDir, "ledger.jsonl"));
@@ -132,7 +141,6 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
     env: { GITHUB_TOKEN: "github-credential", GIT_TERMINAL_PROMPT: "0" },
   });
   // The worktree is inside the target checkout, and the local checks run there.
-  const worktree = join(repo, ".nightshift", "worktrees", "todo-1");
   assert.equal(commands[1]?.line, `git -C ${worktree} symbolic-ref --short HEAD`);
   const check = commands.find(({ line }) => line === "npm run check");
   assert.equal(check?.options.cwd, worktree);
@@ -145,6 +153,9 @@ test("a crew takes an item from the fetch of the base to the merge and the ledge
   );
   assert.deepEqual(fetches[0]?.options.env, commands[0]?.options.env);
   assert.equal(inWorktree.filter(({ line }) => line === "git rebase origin/main").length, 2);
+  // At the gate git is asked there, once, for the lines the branch changed against origin/main.
+  const diff = ["git", ...CHANGED_LINES_DIFF].join(" ");
+  assert.equal(inWorktree.filter(({ line }) => line === diff).length, 1);
   // Once merged, the Gatekeeper agent was asked for the conventions the change followed.
   assert.deepEqual(world.started(), ["plan", "code", "conventions"]);
   const [asked] = world.startsOf("conventions");
