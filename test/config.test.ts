@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ConfigError,
+  checkConfig,
   DEFAULT_CONFIG_PATH,
   DEFAULT_LIMITS,
   DEFAULT_OMEGA_MODEL,
+  EXIT_CONFIG,
   loadConfig,
   parseConfig,
+  readConfigFile,
   resolveEndTime,
   SECRET_ENV,
   SOURCE_NAMES,
@@ -27,6 +30,11 @@ function problemsOf(raw: unknown): readonly string[] {
     return error.problems;
   }
   return [];
+}
+
+/** True for parsed JSON that is an object, as the repository's own configuration is. */
+function isRecordOf(raw: unknown): boolean {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw);
 }
 
 test("fills in the defaults for a minimal configuration", () => {
@@ -415,6 +423,65 @@ test("the error message lists the problems", () => {
     message:
       "Invalid configuration:\n- target.repo must be a non-empty string\n- sonar.projectKey must be a non-empty string",
   });
+});
+
+test("checkConfig lists every problem without throwing, and gives no settings then", () => {
+  const raw = { target: { repo: "not-a-slug" }, endTime: "7am" };
+
+  assert.deepEqual(checkConfig(raw), {
+    problems: [
+      'target.repo must look like "owner/name"',
+      "sonar.projectKey must be a non-empty string",
+      'endTime must be a time of day like "07:00"',
+    ],
+    config: undefined,
+  });
+  // The same problems `parseConfig` throws: there is one set of rules.
+  assert.deepEqual(checkConfig(raw).problems, problemsOf(raw));
+  assert.deepEqual(checkConfig([]), {
+    problems: ["the configuration must be a JSON object"],
+    config: undefined,
+  });
+});
+
+test("checkConfig gives the settings of a valid configuration, defaults filled in", () => {
+  assert.deepEqual(checkConfig(minimal), { problems: [], config: parseConfig(minimal) });
+});
+
+test("an unusable configuration is exit code 78", () => {
+  assert.equal(EXIT_CONFIG, 78);
+});
+
+test("readConfigFile gives the JSON of the file as it is, not validated", () => {
+  const paths: string[] = [];
+  const read = (path: string) => {
+    paths.push(path);
+    return '{"endtime":7}';
+  };
+
+  assert.deepEqual(readConfigFile(undefined, read), { endtime: 7 });
+  assert.deepEqual(readConfigFile("custom.json", read), { endtime: 7 });
+  assert.deepEqual(paths, [DEFAULT_CONFIG_PATH, "custom.json"]);
+  assert.equal(isRecordOf(readConfigFile()), true);
+});
+
+test("readConfigFile explains a missing or malformed file as loadConfig does", () => {
+  const missing = () => {
+    throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+  };
+  const denied = () => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  };
+
+  assert.throws(() => readConfigFile("custom.json", missing), {
+    name: "ConfigError",
+    problems: ["custom.json does not exist"],
+  });
+  assert.throws(() => readConfigFile("custom.json", () => "{ nope"), {
+    name: "ConfigError",
+    message: /custom\.json is not valid JSON/,
+  });
+  assert.throws(() => readConfigFile("custom.json", denied), { code: "EACCES" });
 });
 
 test("loadConfig reads and validates the file", () => {
