@@ -23,7 +23,9 @@ import {
 } from "../src/github.ts";
 import { HttpError } from "../src/http.ts";
 import type { BacklogItem } from "../src/item.ts";
+import { PR_SUMMARY_MARKER, renderPrSummary } from "../src/pr-summary.ts";
 import type { Reviewer, ReviewRequest } from "../src/roles/gatekeeper.ts";
+import type { RunEvent, RunLogFields } from "../src/runlog.ts";
 import type { PullRequestAnalysis } from "../src/sonar.ts";
 import { runTask } from "../src/workflow.ts";
 import type { CommandOptions } from "../src/worktree.ts";
@@ -82,6 +84,8 @@ interface Scenario {
   /** The first lookup by branch does not see the pull request yet. */
   readonly lateList?: boolean;
   readonly comments?: readonly string[];
+  /** The comments of a pull request cannot be listed. */
+  readonly commentsDown?: boolean;
   readonly reviewer?: Reviewer;
   /** The message of the one issue SonarQube reports. */
   readonly issueMessage?: string;
@@ -101,7 +105,9 @@ function setup(scenario: Scenario = {}) {
   const prs = [...(scenario.prs ?? [])];
   const calls: string[] = [];
   const created: NewPullRequest[] = [];
+  // The id of a comment is its place in the list, counted from 1.
   const comments = [...(scenario.comments ?? [])];
+  const logged: { event: RunEvent; fields: RunLogFields }[] = [];
   const pushes: { args: readonly string[]; options: CommandOptions }[] = [];
   const sleeps: number[] = [];
   const sonarCalls: string[] = [];
@@ -153,6 +159,16 @@ function setup(scenario: Scenario = {}) {
     comment: async (number, body) => {
       calls.push(`comment ${number}`);
       comments.push(body);
+    },
+    listComments: async (number) => {
+      if (scenario.commentsDown) {
+        throw new HttpError(`GitHub GET /issues/${number}/comments`, 503, "");
+      }
+      return comments.map((body, index) => ({ id: index + 1, body }));
+    },
+    updateComment: async (id, body) => {
+      calls.push(`update ${id}`);
+      comments[id - 1] = body;
     },
   };
   const sonar: SonarApi = {
@@ -211,11 +227,13 @@ function setup(scenario: Scenario = {}) {
       time += ms;
     },
     ...(scenario.reviewer ? { reviewer: scenario.reviewer } : {}),
+    log: (event, fields) => void logged.push({ event, fields }),
   });
-  return { gatekeeper, prs, calls, created, comments, pushes, sleeps, sonarCalls };
+  return { gatekeeper, prs, calls, created, comments, logged, pushes, sleeps, sonarCalls };
 }
 
-const OPEN_REQUEST = { item: ITEM, branch: BRANCH, worktree: WORKTREE, brief: "Goal: fix it." };
+const BRIEF = "Goal: fix it.\nAcceptance criteria:\n- no crash";
+const OPEN_REQUEST = { item: ITEM, branch: BRANCH, worktree: WORKTREE, brief: BRIEF, rounds: 0 };
 
 test("the push sends the branch with a credential that is in no argument", () => {
   const args = pushArgs(REMOTE, BRANCH);
@@ -244,13 +262,13 @@ test("open_pr pushes the branch and opens its pull request against main", async 
   const pr = await gatekeeper.openPr(OPEN_REQUEST);
 
   assert.deepEqual(pr, { number: 7, url: URL, created: true });
-  assert.deepEqual(calls, [`find ${BRANCH}`, `create ${BRANCH}`]);
+  assert.deepEqual(calls, [`find ${BRANCH}`, `create ${BRANCH}`, "comment 7"]);
   assert.deepEqual(created, [
     {
       branch: BRANCH,
       base: "main",
       title: "Handle the empty list",
-      body: pullRequestBody(ITEM, "Goal: fix it."),
+      body: pullRequestBody(ITEM, BRIEF),
     },
   ]);
   assert.equal(pushes.length, 1);
@@ -270,7 +288,71 @@ test("open_pr reuses the pull request the branch has", async () => {
   assert.deepEqual(await gatekeeper.openPr(OPEN_REQUEST), { number: 7, url: URL, created: false });
   // The new commits of a revision are pushed all the same.
   assert.equal(pushes.length, 1);
-  assert.deepEqual(calls, [`find ${BRANCH}`]);
+  assert.deepEqual(calls, [`find ${BRANCH}`, "comment 7"]);
+});
+
+test("an opened pull request gets one summary comment, with no revise round run", async () => {
+  const { gatekeeper, comments, logged } = setup();
+
+  await gatekeeper.openPr(OPEN_REQUEST);
+
+  assert.deepEqual(comments, [renderPrSummary({ item: ITEM, brief: BRIEF, rounds: 0 })]);
+  assert.ok(comments[0]?.includes(PR_SUMMARY_MARKER));
+  assert.ok(comments[0]?.includes("- Revise rounds run: 0"));
+  assert.ok(comments[0]?.includes("- [ ] no crash"));
+  assert.deepEqual(logged, []);
+});
+
+test("a revise round on a pull request updates its summary comment with the new count", async () => {
+  const { gatekeeper, calls, comments } = setup();
+
+  await gatekeeper.openPr(OPEN_REQUEST);
+  await gatekeeper.openPr({ ...OPEN_REQUEST, rounds: 1 });
+
+  assert.deepEqual(calls, [
+    `find ${BRANCH}`,
+    `create ${BRANCH}`,
+    "comment 7",
+    `find ${BRANCH}`,
+    "update 1",
+  ]);
+  assert.deepEqual(comments, [renderPrSummary({ item: ITEM, brief: BRIEF, rounds: 1 })]);
+});
+
+test("a restarted run finds the summary comment among the others and updates it", async () => {
+  const earlier = renderPrSummary({ item: ITEM, brief: BRIEF, rounds: 1 });
+  const { gatekeeper, calls, comments } = setup({
+    prs: [PR],
+    comments: ["A reviewer's note.", earlier],
+  });
+
+  await gatekeeper.openPr({ ...OPEN_REQUEST, rounds: 2 });
+
+  assert.deepEqual(calls, [`find ${BRANCH}`, "update 2"]);
+  assert.deepEqual(comments, [
+    "A reviewer's note.",
+    renderPrSummary({ item: ITEM, brief: BRIEF, rounds: 2 }),
+  ]);
+});
+
+test("a summary comment that cannot be written is logged and the pull request stands", async () => {
+  const { gatekeeper, calls, comments, logged } = setup({ commentsDown: true });
+
+  const pr = await gatekeeper.openPr(OPEN_REQUEST);
+
+  assert.deepEqual(pr, { number: 7, url: URL, created: true });
+  assert.deepEqual(calls, [`find ${BRANCH}`, `create ${BRANCH}`]);
+  assert.deepEqual(comments, []);
+  assert.deepEqual(logged, [
+    {
+      event: "pr.summary.failed",
+      fields: {
+        item: "todo-1",
+        role: "gatekeeper",
+        detail: { pr: 7, error: "HttpError: GitHub GET /issues/7/comments failed: 503" },
+      },
+    },
+  ]);
 });
 
 test("a failed push is tried again, then it is an error with git's words", async () => {
@@ -298,7 +380,12 @@ test("a pull request GitHub says exists already is found and reused", async () =
     url: URL,
     created: false,
   });
-  assert.deepEqual(late.calls, [`find ${BRANCH}`, `create ${BRANCH}`, `find ${BRANCH}`]);
+  assert.deepEqual(late.calls, [
+    `find ${BRANCH}`,
+    `create ${BRANCH}`,
+    `find ${BRANCH}`,
+    "comment 7",
+  ]);
   // Refused for another reason, such as a branch with no commits: the error stands.
   await assert.rejects(absent.gatekeeper.openPr(OPEN_REQUEST), /422 Validation Failed/);
   await assert.rejects(down.gatekeeper.openPr(OPEN_REQUEST), /500 oops/);
@@ -608,7 +695,9 @@ test("giving up labels the GitHub issue an item came from", async () => {
 });
 
 test("in the workflow a red gate goes back to the Coder and the green one merges", async (t) => {
-  const { gatekeeper, calls, pushes } = setup({ analyses: [analysis("ERROR"), analysis("OK")] });
+  const { gatekeeper, calls, comments, pushes } = setup({
+    analyses: [analysis("ERROR"), analysis("OK")],
+  });
   const { world, options } = taskFixture(tempDir(t));
 
   const result = await runTask({ ...options, deps: { ...options.deps, gatekeeper } });
@@ -623,12 +712,23 @@ test("in the workflow a red gate goes back to the Coder and the green one merges
     String(world.startsOf("code")[1]?.prompt),
     /did not pass the quality gate\. Findings:\nSonarQube quality gate conditions not met:\n- new_coverage is 61\.5/,
   );
-  // One pull request for both rounds, pushed to twice and merged once.
+  // One pull request for both rounds, pushed to twice and merged once. Its one summary comment
+  // is written when it opens and updated after the revise round.
   assert.equal(pushes.length, 2);
   assert.deepEqual(
     calls.filter((call) => !call.startsWith("checks")),
-    [`find ${BRANCH}`, `create ${BRANCH}`, `find ${BRANCH}`, `merge 7 ${SHA} squash`],
+    [
+      `find ${BRANCH}`,
+      `create ${BRANCH}`,
+      "comment 7",
+      `find ${BRANCH}`,
+      "update 1",
+      `merge 7 ${SHA} squash`,
+    ],
   );
+  assert.equal(comments.length, 1);
+  assert.ok(comments[0]?.includes("- Revise rounds run: 1"));
+  assert.ok(comments[0]?.includes("- [ ] no crash"));
 });
 
 test("the gatekeeper of a configuration talks to its repository and its project", async () => {
@@ -643,8 +743,11 @@ test("the gatekeeper of a configuration talks to its repository and its project"
     "/pulls/7": { json: apiPr },
     "/check-runs": { json: { check_runs: [{ name: "check", status: "queued" }] } },
     "/status": { json: { statuses: [] } },
+    "GET https://api.github.com/repos/acme/app/issues/7/comments": { json: [] },
+    "POST https://api.github.com/repos/acme/app/issues/7/comments": { status: 201, json: {} },
     "/api/project_pull_requests/list": { json: { pullRequests: [] } },
   });
+  const logged: RunEvent[] = [];
   const pushed: string[] = [];
   const sleeps: number[] = [];
   let time = 0;
@@ -656,6 +759,7 @@ test("the gatekeeper of a configuration talks to its repository and its project"
       pushed.push(String(args.at(-2)));
       return { exitCode: 0, stdout: "", stderr: "" };
     },
+    log: (event) => void logged.push(event),
     now: () => new Date(time),
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -667,6 +771,11 @@ test("the gatekeeper of a configuration talks to its repository and its project"
   const gate = await gatekeeper.gate({ item: ITEM, pr });
 
   assert.deepEqual(pr, { number: 7, url: URL, created: false });
+  // The summary comment goes to the pull request of that repository.
+  const posted = requests.find((request) => request.method === "POST");
+  assert.equal(posted?.url, "https://api.github.com/repos/acme/app/issues/7/comments");
+  assert.deepEqual(posted?.body, { body: renderPrSummary(OPEN_REQUEST) });
+  assert.deepEqual(logged, []);
   assert.deepEqual(pushed, ["https://github.com/acme/app.git"]);
   assert.match(gate.summary, /^No verdict after 1 minute: /);
   assert.deepEqual(sleeps, [30_000, 30_000]);

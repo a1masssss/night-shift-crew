@@ -32,15 +32,23 @@ export interface MergeResult {
   readonly reason?: string;
 }
 
+/** What the Gatekeeper opens the pull request of an item from. */
+export interface OpenPrRequest {
+  readonly item: BacklogItem;
+  readonly branch: string;
+  readonly worktree: string;
+  readonly brief: string;
+  /** Revise rounds run so far, 0 on the first pass: the summary comment says how many. */
+  readonly rounds: number;
+}
+
 /** What the workflow needs from the Gatekeeper; every call is safe to repeat. */
 export interface Gatekeeper {
-  /** Pushes the branch and opens its pull request, or returns the one that exists. */
-  openPr(request: {
-    readonly item: BacklogItem;
-    readonly branch: string;
-    readonly worktree: string;
-    readonly brief: string;
-  }): Promise<OpenedPullRequest>;
+  /**
+   * Pushes the branch and opens its pull request, or returns the one that exists. Either way the
+   * pull request's one summary comment is written or brought up to date.
+   */
+  openPr(request: OpenPrRequest): Promise<OpenedPullRequest>;
   /** Waits for the quality gate and the checks of the pull request, up to its timeout. */
   gate(request: { readonly item: BacklogItem; readonly pr: PullRequestRef }): Promise<GateResult>;
   /** Merges the pull request unless it is merged already. */
@@ -227,6 +235,8 @@ export async function openPrStep(deps: TaskDeps, input: JsonObject): Promise<Jso
     branch: text(code?.branch),
     worktree: text(code?.worktree),
     brief: text(input.brief),
+    // The round of the Coder's run that is pushed: 0 at first, one more after each revision.
+    rounds: count(code?.round),
   });
   if (pr.created) {
     deps.log?.("pr.opened", {

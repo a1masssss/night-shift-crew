@@ -187,8 +187,8 @@ export class FakeWorld {
   };
 
   readonly gatekeeper: Gatekeeper = {
-    openPr: async ({ branch }) =>
-      this.call("open_pr", { branch }, () => {
+    openPr: async ({ branch, rounds }) =>
+      this.call("open_pr", { branch, rounds }, () => {
         const existing = this.state().prs[branch];
         if (existing)
           return { number: existing.number, url: prUrl(existing.number), created: false };

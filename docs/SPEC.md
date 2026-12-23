@@ -41,7 +41,7 @@ One Omega workflow per backlog item (`defineWorkflow`, run by `AgentWorkflowRunn
 1. `plan`: Planner writes the brief.
 2. `code`: Tirion implements it in a git worktree on branch `night/<item-id>`.
 3. `verify`: run `npm run check` in the worktree. On failure go back to `code` with the output.
-4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch.
+4. `open_pr`: push the branch, open a PR against `main`. Idempotent: reuse an existing PR for the branch. The PR carries one summary comment: the backlog item (source, id, title), how many revise rounds have run, and the Planner's acceptance criteria as an unchecked checklist. It is written when the PR opens and the same comment is updated on every later pass; it is found by the hidden marker `<!-- nightshift:pr-summary -->` among the PR's comments, so a restart does not add a second one. A comment that cannot be written is logged as `pr.summary.failed` and changes nothing for the item.
 5. `gate`: poll the SonarQube quality gate for the PR and the GitHub checks, up to a timeout.
 6. `merge` if green. Otherwise `revise`: hand the Sonar findings to Tirion and return to `verify`. At most 3 revise rounds; after that close the PR, label the item `needs-human` and record why.
 7. `record`: append the outcome to the ledger.

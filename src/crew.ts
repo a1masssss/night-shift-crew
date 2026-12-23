@@ -242,6 +242,7 @@ export function createCrew(setup: CrewSetup): Crew {
       secrets,
       run,
       reviewer,
+      log: setup.log,
       ...http(setup),
       ...clock(setup),
     }),
