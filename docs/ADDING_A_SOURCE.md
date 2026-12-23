@@ -137,7 +137,7 @@ Pick a value by where the new work belongs among what the sources yield today:
 | 1 | SonarQube `MAJOR` issues and `MEDIUM` hotspots, GitHub issues labelled `night-shift`, failed CI runs |
 | 2 | SonarQube `MINOR` issues and `LOW` hotspots |
 | 3 | SonarQube `INFO` issues, files with low coverage, `FIXME` comments, test files with skipped or todo tests |
-| 4 | `TODO` comments, outdated dependencies |
+| 4 | `TODO` comments, outdated dependencies, files that are too long |
 
 ## Registering a source in the config
 
@@ -156,7 +156,7 @@ Pick a value by where the new work belongs among what the sources yield today:
 5. **Enable it, in `nightshift.config.json`.** Without a `sources` setting every source is on. The file in this repository lists its sources, so add the name there:
 
    ```json
-   "sources": ["sonar", "github-issues", "github-ci", "coverage", "todo", "skipped-tests", "dependencies"]
+   "sources": ["sonar", "github-issues", "github-ci", "coverage", "todo", "skipped-tests", "dependencies", "long-files"]
    ```
 
 6. **Update what lists the sources.** The `sources` row of the configuration table and the Scout paragraph in `README.md`, the list under "Work sources (Scout)" in `docs/SPEC.md`, and the tests that spell the names out: `test/config.test.ts` expects the problem message that lists every name, and `test/scout/scout.test.ts` scans every source of a configuration against one fake target.
@@ -213,7 +213,7 @@ A new source's test should cover the same cases:
 - Nothing to do, and a scan that fails: "no match is no work, and a git that fails is an error" gives the fake exit code 1 and expects `[]`, then exit code 128 and expects `collect()` to reject with the reason.
 - That an id is the same when what does not identify the work changes.
 
-Fakes for the other kinds of input are already there: `fakeFetch` in `test/helpers.ts` answers HTTP requests by route, and the coverage source takes a `readText` in place of the file system. The skipped-tests source (`src/scout/skipped-tests.ts`) takes a `files` that lists directories and reads files; its test lays the fixtures of `test/fixtures/skipped-tests/` out in a temporary directory. Those fixtures end in `.txt`, so that neither `node --test` nor the source itself, on a scan of this repository, takes them for test files. For how the Scout treats a whole source, `fakeSource` in `test/scout/scout.test.ts` is a `WorkSource` that yields the items it is given or throws.
+Fakes for the other kinds of input are already there: `fakeFetch` in `test/helpers.ts` answers HTTP requests by route, and the coverage source takes a `readText` in place of the file system. The skipped-tests source (`src/scout/skipped-tests.ts`) takes a `files` (a `RepoFiles` from `src/scout/repo-files.ts`, whose `filesBelow` walks the checkout) that lists directories and reads files; its test lays the fixtures of `test/fixtures/skipped-tests/` out in a temporary directory. Those fixtures end in `.txt`, so that neither `node --test` nor the source itself, on a scan of this repository, takes them for test files. For how the Scout treats a whole source, `fakeSource` in `test/scout/scout.test.ts` is a `WorkSource` that yields the items it is given or throws.
 
 Run one test file, then everything:
 

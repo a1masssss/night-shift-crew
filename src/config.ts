@@ -19,6 +19,7 @@ export const SOURCE_NAMES = [
   "todo",
   "skipped-tests",
   "dependencies",
+  "long-files",
 ] as const;
 
 export type SourceName = (typeof SOURCE_NAMES)[number];
@@ -68,6 +69,8 @@ export interface LimitsConfig {
    * their head and their tail, and the full text goes to a file the prompt names.
    */
   readonly findingsMaxChars: number;
+  /** Lines a file under `src/` may have; the long-files source asks to split a longer one. */
+  readonly longFileLines: number;
 }
 
 /** The non-secret settings in `nightshift.config.json`. */
@@ -97,6 +100,7 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   maxSupersteps: 128,
   idleSleepSeconds: 300,
   findingsMaxChars: 12000,
+  longFileLines: 300,
 };
 
 export const DEFAULT_END_TIME = "07:00";

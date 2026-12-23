@@ -5,11 +5,10 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { STATE_DIR } from "../../src/config.ts";
 import { isBacklogItem, itemSlug } from "../../src/item.ts";
+import { DISK_FILES, type RepoFiles } from "../../src/scout/repo-files.ts";
 import {
-  DISK_FILES,
   DYNAMIC_NAME,
   isTestFile,
-  type RepoFiles,
   skippedTests,
   skippedTestsId,
   skippedTestsItem,

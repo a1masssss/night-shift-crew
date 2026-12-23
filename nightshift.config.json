@@ -18,7 +18,8 @@
     "gatePollSeconds": 30,
     "maxSupersteps": 128,
     "idleSleepSeconds": 300,
-    "findingsMaxChars": 12000
+    "findingsMaxChars": 12000,
+    "longFileLines": 300
   },
   "sources": [
     "sonar",
@@ -27,6 +28,7 @@
     "coverage",
     "todo",
     "skipped-tests",
-    "dependencies"
+    "dependencies",
+    "long-files"
   ]
 }
